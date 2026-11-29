@@ -32,6 +32,7 @@ import {
   type WorkspaceSnapshot,
 } from '../utils/firestoreSync';
 import { computeShiftReconciliation, getReportReconciliation } from '../utils/reconciliation';
+import { getLocalNowTimestamp, getLocalTodayISO } from '../utils/dateUtils';
 
 export interface VerificationDetails {
   email: string;
@@ -77,6 +78,8 @@ interface StockContextType {
   retryCloudConnection: () => Promise<void>;
   syncStatus: 'synced' | 'syncing' | 'offline';
   lastSyncTime: string;
+  pendingSyncCount: number;
+  pendingSyncSlices: string[];
   triggerManualSync: () => Promise<void>;
   pendingRequests: StockRequestItem[];
   latestRequestAlert: {
@@ -335,15 +338,11 @@ function mergeCatalogueWithDefaults(
 }
 
 function getTodayISO(): string {
-  const d = new Date();
-  const pad = (n: number) => ('0' + n).slice(-2);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  return getLocalTodayISO();
 }
 
 function getNowTimestamp(): string {
-  const d = new Date();
-  const pad = (n: number) => ('0' + n).slice(-2);
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  return getLocalNowTimestamp();
 }
 
 function nextPrefixedId(prefix: string, existingIds: (string | undefined)[], pad = 6, offset = 0): string {
@@ -527,14 +526,14 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   const [cloudMembers, setCloudMembers] = useState<CloudMemberRecord[]>([]);
   const [syncStatus, setSyncStatus] = useState<'synced' | 'syncing' | 'offline'>('syncing');
   const [lastSyncTime, setLastSyncTime] = useState<string>(new Date().toLocaleTimeString());
+  const [pendingSyncSlices, setPendingSyncSlices] = useState<string[]>([]);
   const isServerHydratedRef = React.useRef(false);
+  const hydratedSlicesRef = React.useRef<Set<string>>(new Set());
   const knownDocsRef = React.useRef<KnownDocsMap>(new Map());
-  const syncChainRef = React.useRef<Promise<void>>(Promise.resolve());
+  const syncChainRef = React.useRef<Promise<unknown>>(Promise.resolve());
   const pendingDirtySlicesRef = React.useRef<Set<string>>(new Set());
+  const dirtyVersionRef = React.useRef<Record<string, number>>({});
   const repairedOpeningsSigRef = React.useRef<string>('');
-  const cleanedNov24Ref = React.useRef<boolean>(false);
-  const syncedCounterStockRef = React.useRef<boolean>(false);
-  const freshStartResetRef = React.useRef<boolean>(false);
   const seenPendingIdsRef = React.useRef<Set<string> | null>(null);
   const activeMemberEmailsRef = React.useRef<string[]>([]);
   const verifiedEmailRef = React.useRef<string | undefined>(undefined);
@@ -553,6 +552,12 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
   currentUserRef.current = currentUser;
   const firebaseUserRef = React.useRef<FirebaseAuthUser | null>(firebaseUser);
   firebaseUserRef.current = firebaseUser;
+  const cloudAccessStatusRef = React.useRef(cloudAccessStatus);
+  cloudAccessStatusRef.current = cloudAccessStatus;
+
+  const syncPendingStateFromRef = React.useCallback(() => {
+    setPendingSyncSlices(Array.from(pendingDirtySlicesRef.current));
+  }, []);
 
   const latestRef = React.useRef<WorkspaceSnapshot>({
     users,
@@ -732,12 +737,44 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const nextSuppliers = !dirty.has('suppliers') && serverSuppliers ? serverSuppliers : latestRef.current.suppliers;
     const nextDropdowns = !dirty.has('dropdownOptions') && serverDropdowns ? serverDropdowns : latestRef.current.dropdownOptions;
 
-    if (!isServerHydratedRef.current && seenPendingIdsRef.current === null) {
-      seenPendingIdsRef.current = new Set(
-        nextRequests.filter((r: StockRequestItem) => r.status === 'Pending').map((r: StockRequestItem) => r.requestId)
-      );
+    const hydrationKeys = [
+      'workspaceMeta',
+      'users',
+      'products',
+      'stock',
+      'purchases',
+      'requests',
+      'transfers',
+      'dailySales',
+      'deletedDailySales',
+      'operations',
+      'ledger',
+      'auditLog',
+      'dropdownOptions',
+    ];
+    if (s.deletedProductIds !== undefined || s.suppliers !== undefined) hydratedSlicesRef.current.add('workspaceMeta');
+    if (s.users !== undefined) hydratedSlicesRef.current.add('users');
+    if (s.products !== undefined) hydratedSlicesRef.current.add('products');
+    if (s.stock !== undefined) hydratedSlicesRef.current.add('stock');
+    if (s.purchases !== undefined) hydratedSlicesRef.current.add('purchases');
+    if (s.requests !== undefined) hydratedSlicesRef.current.add('requests');
+    if (s.transfers !== undefined) hydratedSlicesRef.current.add('transfers');
+    if (s.dailySales !== undefined) hydratedSlicesRef.current.add('dailySales');
+    if (s.deletedDailySales !== undefined) hydratedSlicesRef.current.add('deletedDailySales');
+    if (s.operations !== undefined) hydratedSlicesRef.current.add('operations');
+    if (s.ledger !== undefined) hydratedSlicesRef.current.add('ledger');
+    if (s.auditLog !== undefined) hydratedSlicesRef.current.add('auditLog');
+    if (s.dropdownOptions !== undefined) hydratedSlicesRef.current.add('dropdownOptions');
+
+    const allCoreHydrated = hydrationKeys.every(k => hydratedSlicesRef.current.has(k));
+    if (allCoreHydrated) {
+      isServerHydratedRef.current = true;
+      if (seenPendingIdsRef.current === null) {
+        seenPendingIdsRef.current = new Set(
+          nextRequests.filter((r: StockRequestItem) => r.status === 'Pending').map((r: StockRequestItem) => r.requestId)
+        );
+      }
     }
-    isServerHydratedRef.current = true;
 
     lastSyncedSnapshotRef.current = {
       users: serverUsers ?? lastSyncedSnapshotRef.current.users,
@@ -802,38 +839,59 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   // Serialized push to Firestore with granular rule-compliant diffs
   const syncToServer = React.useCallback(
-    (dirtySlices: string[], deletedIds?: Record<string, string[]>, isReset = false): Promise<void> => {
-      dirtySlices.forEach(s => pendingDirtySlicesRef.current.add(s));
+    (
+      dirtySlices: string[],
+      deletedIds?: Record<string, string[]>,
+      isReset = false,
+      throwOnError = true
+    ): Promise<boolean> => {
+      dirtySlices.forEach(s => {
+        pendingDirtySlicesRef.current.add(s);
+        dirtyVersionRef.current[s] = (dirtyVersionRef.current[s] || 0) + 1;
+      });
+      syncPendingStateFromRef();
+
       const fbUser = firebaseUserRef.current;
-      if (!fbUser) {
+      const accessStatus = cloudAccessStatusRef.current;
+      if (!fbUser || accessStatus !== 'connected') {
+        const offlineMsg =
+          'Saved locally on this device, but Cloud Sync is disconnected. Reconnect and click "Retry Sync Now" at the top.';
+        setCloudError(offlineMsg);
         setSyncStatus('offline');
-        return Promise.resolve();
+        if (throwOnError) {
+          return Promise.reject(new Error(offlineMsg));
+        }
+        return Promise.resolve(false);
       }
       setSyncStatus('syncing');
 
       const task = syncChainRef.current
         .catch(() => undefined)
-        .then(async () => {
+        .then(async (): Promise<boolean> => {
           const allDirty = Array.from(new Set([...pendingDirtySlicesRef.current, ...dirtySlices]));
-          allDirty.forEach(s => pendingDirtySlicesRef.current.delete(s));
+          const capturedVersions: Record<string, number> = {};
+          allDirty.forEach(s => {
+            capturedVersions[s] = dirtyVersionRef.current[s] || 0;
+          });
           const nextSnap = latestRef.current;
           const prevSnap = lastSyncedSnapshotRef.current;
-          try {
-            await syncSlicesToFirestore(
-              db,
-              fbUser,
-              knownDocsRef.current,
-              prevSnap,
-              nextSnap,
-              allDirty,
-              deletedIds,
-              isReset,
-              activeMemberEmailsRef.current
-            );
-          } catch (err) {
-            allDirty.forEach(s => pendingDirtySlicesRef.current.add(s));
-            throw err;
-          }
+          await syncSlicesToFirestore(
+            db,
+            fbUser,
+            knownDocsRef.current,
+            prevSnap,
+            nextSnap,
+            allDirty,
+            deletedIds,
+            isReset,
+            activeMemberEmailsRef.current
+          );
+          allDirty.forEach(s => {
+            if ((dirtyVersionRef.current[s] || 0) === (capturedVersions[s] || 0)) {
+              pendingDirtySlicesRef.current.delete(s);
+            }
+          });
+          syncPendingStateFromRef();
           if (isReset) {
             lastSyncedSnapshotRef.current = { ...nextSnap };
           } else {
@@ -845,19 +903,31 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             });
             lastSyncedSnapshotRef.current = updatedSynced;
           }
-          setSyncStatus('synced');
+          if (pendingDirtySlicesRef.current.size === 0) {
+            setCloudError(null);
+            setSyncStatus('synced');
+          }
           setLastSyncTime(new Date().toLocaleTimeString());
-        })
-        .catch((err: any) => {
-          console.warn('Firestore sync error:', err);
-          setCloudError(err?.message || 'Could not save changes to Firestore.');
-          setSyncStatus('offline');
+          return true;
         });
 
-      syncChainRef.current = task;
-      return task;
+      const handledTask = task.catch((err: any): boolean => {
+        console.warn('Firestore sync error:', err);
+        const detail = err?.message ? ` (${err.message})` : '';
+        const userMessage = `Saved locally on this device, but cloud sync failed${detail}. Click "Retry Sync Now" once internet is restored.`;
+        setCloudError(userMessage);
+        setSyncStatus('offline');
+        syncPendingStateFromRef();
+        if (throwOnError) {
+          throw new Error(userMessage);
+        }
+        return false;
+      });
+
+      syncChainRef.current = handledTask.catch(() => undefined);
+      return handledTask;
     },
-    []
+    [syncPendingStateFromRef]
   );
 
   // Start Firebase connection check & auth + Firestore listener lifecycle
@@ -947,6 +1017,8 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         unsubFirestore();
         unsubFirestore = null;
       }
+      hydratedSlicesRef.current = new Set();
+      isServerHydratedRef.current = false;
 
       setFirebaseUser(user);
       setIsFirebaseAuthReady(true);
@@ -1258,7 +1330,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setSyncStatus('syncing');
     try {
       if (pendingDirtySlicesRef.current.size > 0) {
-        await syncToServer(Array.from(pendingDirtySlicesRef.current));
+        await syncToServer(Array.from(pendingDirtySlicesRef.current), undefined, false, true);
       }
       const fetched = await fetchAllCollectionsFromFirestore(
         db,
@@ -1270,6 +1342,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       setCloudError(null);
       setSyncStatus('synced');
       setLastSyncTime(new Date().toLocaleTimeString());
+      syncPendingStateFromRef();
     } catch (err: any) {
       setCloudError(err?.message || 'Refresh failed.');
       setSyncStatus('offline');
@@ -1426,7 +1499,11 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
   const writeAuditAsync = async (entry: AuditLogEntry) => {
     commitLocalState({ auditLog: [entry, ...latestRef.current.auditLog] });
-    await syncToServer(['auditLog']);
+    try {
+      await syncToServer(['auditLog'], undefined, false, false);
+    } catch {
+      // Non-fatal background audit write
+    }
   };
 
   // Stock Movement Engine
@@ -2708,10 +2785,10 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           };
         });
 
-        if (nextLines.length < 300) {
+        if (nextLines.length < 500) {
           let extraIdx = 0;
           for (const [pid, prevLine] of prevMap.entries()) {
-            if (nextLines.length >= 300) break;
+            if (nextLines.length >= 500) break;
             const openAdj = repOpenAdjMap.get(pid) || 0;
             const expectedOpen = Math.max(0, (prevLine.closing || 0) + openAdj);
             if (!seenProductIds.has(pid) && expectedOpen > 0) {
@@ -2773,71 +2850,14 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     return { nextSales, changed: true, signature };
   };
 
-  // One-time idempotent fresh-start reset: clear all transactional entries and restore original uploaded starting stocks
-  // while keeping current products, edited prices, staff accounts, suppliers, and dropdown options intact.
+  // Keep opening-to-closing chains consistent once server snapshots have fully hydrated
   useEffect(() => {
     if (
       cloudAccessStatus !== 'connected' ||
       !isServerHydratedRef.current ||
       !currentUser ||
-      freshStartResetRef.current
-    ) {
-      return;
-    }
-    if (auditLog.some(a => a.action === 'FRESH_START_RESET_2026_11_27_V1')) {
-      freshStartResetRef.current = true;
-      return;
-    }
-
-    const curState = latestRef.current;
-    const restoredStock = buildInitialStockMap(curState.deletedProductIds || []);
-    curState.products.forEach(p => {
-      if (!restoredStock[p.productId]) {
-        const initial = INITIAL_STOCK[p.productId];
-        restoredStock[p.productId] = initial ? { ...initial } : { godown: 0, normal: 0, ac: 0 };
-      }
-    });
-
-    const markerAudit: AuditLogEntry = {
-      auditId: `AUD-FRESH-20261127-${uniqueSuffix()}`,
-      timestamp: getNowTimestamp(),
-      userId: currentUser.userId,
-      username: currentUser.username,
-      role: currentUser.role,
-      action: 'FRESH_START_RESET_2026_11_27_V1',
-      refId: 'FRESH-START',
-      details: 'Cleared all previous requests, transfers, daily sales, purchases, expenses, wages, damages, rooms, and ledger; restored original uploaded starting stocks.',
-    };
-
-    freshStartResetRef.current = true;
-    cleanedNov24Ref.current = true;
-    syncedCounterStockRef.current = true;
-    repairedOpeningsSigRef.current = '';
-
-    commitLocalState({
-      stock: restoredStock,
-      purchases: [],
-      requests: [],
-      transfers: [],
-      dailySales: [],
-      deletedDailySales: [],
-      operations: [],
-      ledger: [],
-      auditLog: [markerAudit],
-    });
-    void syncToServer(
-      ['stock', 'purchases', 'requests', 'transfers', 'dailySales', 'deletedDailySales', 'operations', 'ledger', 'auditLog'],
-      undefined,
-      true
-    );
-  }, [cloudAccessStatus, currentUser, auditLog, syncToServer]);
-
-  useEffect(() => {
-    if (
-      cloudAccessStatus !== 'connected' ||
-      !currentUser ||
-      !freshStartResetRef.current ||
-      pendingDirtySlicesRef.current.has('dailySales')
+      pendingDirtySlicesRef.current.has('dailySales') ||
+      pendingDirtySlicesRef.current.has('ledger')
     ) {
       return;
     }
@@ -2845,210 +2865,12 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     if (!changed || signature === repairedOpeningsSigRef.current) return;
     repairedOpeningsSigRef.current = signature;
     commitLocalState({ dailySales: nextSales });
-    void syncToServer(['dailySales']);
+    void syncToServer(['dailySales'], undefined, false, false);
   }, [cloudAccessStatus, currentUser, dailySales, ledger, syncToServer]);
-
-  // One-time idempotent cleanup: delete all Transfer Out entries affecting 2026-11-24 (Normal & AC) and restore stock
-  useEffect(() => {
-    if (
-      cloudAccessStatus !== 'connected' ||
-      !isServerHydratedRef.current ||
-      !currentUser ||
-      !freshStartResetRef.current ||
-      cleanedNov24Ref.current ||
-      pendingDirtySlicesRef.current.has('ledger') ||
-      pendingDirtySlicesRef.current.has('transfers') ||
-      pendingDirtySlicesRef.current.has('requests') ||
-      pendingDirtySlicesRef.current.has('stock') ||
-      pendingDirtySlicesRef.current.has('dailySales')
-    ) {
-      return;
-    }
-    if (auditLog.some(a => a.action === 'CLEANUP_TRANSFER_OUT_2026_11_24_V2')) {
-      cleanedNov24Ref.current = true;
-      return;
-    }
-
-    const TARGET_DATE = '2026-11-24';
-    const curState = latestRef.current;
-
-    const getLastApprovedPre24 = (counter: CounterLocation) =>
-      curState.dailySales
-        .filter(
-          r =>
-            r.counter === counter &&
-            r.status === 'Approved' &&
-            r.date < TARGET_DATE &&
-            !r.remark?.includes('ADMIN HISTORICAL SALES-ONLY ENTRY')
-        )
-        .sort((a, b) => b.date.localeCompare(a.date) || (b.submittedAt || '').localeCompare(a.submittedAt || ''))[0];
-
-    const pre24ByCounter: Record<CounterLocation, DailySalesReport | undefined> = {
-      NORMAL: getLastApprovedPre24('NORMAL'),
-      AC: getLastApprovedPre24('AC'),
-    };
-
-    const outboundEntries = curState.ledger.filter(l => {
-      if (l.location !== 'NORMAL' && l.location !== 'AC') return false;
-      if (l.delta >= 0) return false;
-      if (l.refType !== 'TRANSFER' && l.refType !== 'REQUEST' && l.refType !== 'ADJUSTMENT') return false;
-      if (l.businessDate === TARGET_DATE) return true;
-
-      const lastPre24 = pre24ByCounter[l.location];
-      const isPostReportCarryOver =
-        Boolean(lastPre24) &&
-        ((l.businessDate > lastPre24!.date && l.businessDate < TARGET_DATE) ||
-          (l.businessDate === lastPre24!.date &&
-            (lastPre24!.cutoffSeq || 0) > 0 &&
-            (l.seq || 0) > lastPre24!.cutoffSeq));
-      if (isPostReportCarryOver) return true;
-
-      const isTimestampedOn24 =
-        (l.timestamp || '').slice(0, 10) === TARGET_DATE &&
-        l.businessDate <= TARGET_DATE &&
-        (!lastPre24 ||
-          l.businessDate > lastPre24.date ||
-          (lastPre24.cutoffSeq || 0) === 0 ||
-          (l.seq || 0) > lastPre24.cutoffSeq);
-      return isTimestampedOn24;
-    });
-
-    const reversedNov24Requests = curState.requests.filter(
-      r => r.date === TARGET_DATE && r.status === 'Reversed'
-    );
-    const reversedReqIdSet = new Set(reversedNov24Requests.map(r => r.requestId));
-
-    const nov24OutboundTransfers = curState.transfers.filter(t => {
-      const tDate = (t.createdAt || '').slice(0, 10);
-      return (
-        (t.fromLoc === 'NORMAL' || t.fromLoc === 'AC') &&
-        (tDate === TARGET_DATE || outboundEntries.some(o => o.refType === 'TRANSFER' && o.refId === t.transferId))
-      );
-    });
-
-    let clearedReportTransferOutCount = 0;
-    const preClearedSales = curState.dailySales.map(rep => {
-      if (rep.date !== TARGET_DATE || rep.status === 'Rejected') return rep;
-      const hasTransferOut = rep.lines.some(l => (l.transferOut || 0) > 0);
-      if (!hasTransferOut) return rep;
-      clearedReportTransferOutCount += 1;
-      return {
-        ...rep,
-        lines: rep.lines.map(l => {
-          if ((l.transferOut || 0) === 0) return l;
-          const inQty = l.inQty ?? ((l.godownIn || 0) + (l.transferIn || 0));
-          const damageOut = l.damageOut || 0;
-          const available = Math.max(0, l.opening + inQty - damageOut);
-          const sold = l.sold || 0;
-          const closing = available >= sold ? available - sold : l.closing;
-          return {
-            ...l,
-            transferOut: 0,
-            outQty: damageOut,
-            available,
-            closing,
-          };
-        }),
-      };
-    });
-
-    if (
-      outboundEntries.length === 0 &&
-      reversedNov24Requests.length === 0 &&
-      nov24OutboundTransfers.length === 0 &&
-      clearedReportTransferOutCount === 0
-    ) {
-      cleanedNov24Ref.current = true;
-      return;
-    }
-
-    const ledgerIdsToRemove = new Set<string>(outboundEntries.map(o => o.ledgerId));
-    // Also remove ledger entries tied to reversed 2026-11-24 requests
-    if (reversedReqIdSet.size > 0) {
-      curState.ledger.forEach(l => {
-        if ((l.refType === 'REQUEST' || l.refType === 'TRANSFER') && reversedReqIdSet.has(l.refId)) {
-          ledgerIdsToRemove.add(l.ledgerId);
-        }
-      });
-    }
-    // Also remove paired inbound/outbound legs for the same TRANSFER / REQUEST entry
-    outboundEntries.forEach(out => {
-      if (out.refType !== 'TRANSFER' && out.refType !== 'REQUEST') return;
-      const paired = curState.ledger.find(
-        l =>
-          !ledgerIdsToRemove.has(l.ledgerId) &&
-          l.refType === out.refType &&
-          l.refId === out.refId &&
-          l.productId === out.productId &&
-          l.delta === -out.delta
-      );
-      if (paired) {
-        ledgerIdsToRemove.add(paired.ledgerId);
-      }
-    });
-
-    const nextStock = { ...curState.stock };
-    curState.ledger.forEach(entry => {
-      if (!ledgerIdsToRemove.has(entry.ledgerId)) return;
-      const key = entry.location.toLowerCase() as 'godown' | 'normal' | 'ac';
-      const curLvl = nextStock[entry.productId] || { godown: 0, normal: 0, ac: 0 };
-      nextStock[entry.productId] = {
-        ...curLvl,
-        [key]: Math.max(0, (curLvl[key] || 0) - entry.delta),
-      };
-    });
-
-    const transferIdsToDelete = Array.from(
-      new Set([
-        ...nov24OutboundTransfers.map(t => t.transferId),
-        ...outboundEntries.filter(o => o.refType === 'TRANSFER').map(o => o.refId),
-      ])
-    ).filter(id => curState.transfers.some(t => t.transferId === id));
-
-    const requestIdsToDelete = reversedNov24Requests.map(r => r.requestId);
-    const ledgerIdsToDelete = Array.from(ledgerIdsToRemove);
-
-    const transferIdSet = new Set(transferIdsToDelete);
-    const requestIdSet = new Set(requestIdsToDelete);
-
-    const nextLedger = curState.ledger.filter(l => !ledgerIdsToRemove.has(l.ledgerId));
-    const nextTransfers = curState.transfers.filter(t => !transferIdSet.has(t.transferId));
-    const nextRequests = curState.requests.filter(r => !requestIdSet.has(r.requestId));
-
-    const { nextSales: cascadedSales, changed: chainChanged } = reconcileReportOpeningsChain(preClearedSales);
-    const salesChanged = clearedReportTransferOutCount > 0 || chainChanged;
-    const dirtySlices = ['auditLog'];
-    if (ledgerIdsToDelete.length > 0) dirtySlices.push('stock', 'ledger');
-    if (transferIdsToDelete.length > 0) dirtySlices.push('transfers');
-    if (requestIdsToDelete.length > 0) dirtySlices.push('requests');
-    if (salesChanged) dirtySlices.push('dailySales');
-
-    const auditEntry = buildAuditEntry(
-      'CLEANUP_TRANSFER_OUT_2026_11_24_V2',
-      TARGET_DATE,
-      `Deleted ${ledgerIdsToDelete.length} Transfer Out ledger entry(s), ${transferIdsToDelete.length} transfer(s), ${requestIdsToDelete.length} reversed request(s), and updated ${clearedReportTransferOutCount} report(s) for 2026-11-24 (Normal & AC).`
-    );
-
-    cleanedNov24Ref.current = true;
-    commitLocalState(
-      {
-        ...(ledgerIdsToDelete.length > 0 ? { stock: nextStock, ledger: nextLedger } : {}),
-        ...(transferIdsToDelete.length > 0 ? { transfers: nextTransfers } : {}),
-        ...(requestIdsToDelete.length > 0 ? { requests: nextRequests } : {}),
-        ...(salesChanged ? { dailySales: cascadedSales } : {}),
-      },
-      [auditEntry]
-    );
-    void syncToServer(dirtySlices, {
-      ...(ledgerIdsToDelete.length > 0 ? { ledger: ledgerIdsToDelete } : {}),
-      ...(transferIdsToDelete.length > 0 ? { transfers: transferIdsToDelete } : {}),
-      ...(requestIdsToDelete.length > 0 ? { requests: requestIdsToDelete } : {}),
-    });
-  }, [cloudAccessStatus, currentUser, auditLog, ledger, transfers, requests, dailySales, syncToServer]);
 
   // Core Counter Stock <-> Daily Sales alignment routine (sets Live Counter Stock = latest Approved Closing + valid post-cutoff movements)
   const performCounterStockAlignment = React.useCallback(
-    (auditAction: string, actorUser?: User): { updated: number; counters: string[] } => {
+    async (auditAction: string, actorUser?: User, strictSync = false): Promise<{ updated: number; counters: string[] }> => {
       const curState = latestRef.current;
       const nextStock: Record<string, { godown: number; normal: number; ac: number }> = { ...curState.stock };
       const touchedCounters = new Set<string>();
@@ -3161,41 +2983,22 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         },
         [auditEntry]
       );
-      void syncToServer(dirtySlices);
+      if (strictSync) {
+        await syncToServer(dirtySlices, undefined, false, true);
+      } else {
+        void syncToServer(dirtySlices, undefined, false, false);
+      }
 
       return { updated: updatedCount, counters: countersArr };
     },
     [currentUser, syncToServer]
   );
 
-  // One-time auto-sync after Nov 24 cleanup: ensure Live Counter Stock matches Daily Sales (23rd closing -> 24th opening)
-  useEffect(() => {
-    if (
-      cloudAccessStatus !== 'connected' ||
-      !isServerHydratedRef.current ||
-      !currentUser ||
-      !cleanedNov24Ref.current ||
-      syncedCounterStockRef.current ||
-      pendingDirtySlicesRef.current.has('stock') ||
-      pendingDirtySlicesRef.current.has('ledger') ||
-      pendingDirtySlicesRef.current.has('dailySales')
-    ) {
-      return;
-    }
-    if (auditLog.some(a => a.action === 'SYNC_COUNTER_STOCK_TO_DAILY_SALES_V1')) {
-      syncedCounterStockRef.current = true;
-      return;
-    }
-
-    syncedCounterStockRef.current = true;
-    performCounterStockAlignment('SYNC_COUNTER_STOCK_TO_DAILY_SALES_V1');
-  }, [cloudAccessStatus, currentUser, auditLog, dailySales, ledger, stock, performCounterStockAlignment]);
-
   const syncCounterStockToDailySales = async (): Promise<{ updated: number; counters: string[] }> => {
     if (currentUser?.role !== 'ADMIN') {
       throw new Error('Admin permission required to sync counter stock.');
     }
-    return performCounterStockAlignment('COUNTER_STOCK_SYNCED_TO_DAILY_SALES', currentUser);
+    return performCounterStockAlignment('COUNTER_STOCK_SYNCED_TO_DAILY_SALES', currentUser, true);
   };
 
   // Daily Sales Computations
@@ -3352,6 +3155,9 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     counter?: CounterLocation;
   }) => {
     if (!currentUser) throw new Error('Authentication required to submit daily sales.');
+    if (!firebaseUserRef.current || cloudAccessStatus !== 'connected') {
+      throw new Error('Cloud database is disconnected. Please verify your Google sign-in and internet connection before submitting.');
+    }
     const counter: CounterLocation = (currentUser.role === 'ADMIN' ? (data.counter || 'NORMAL') : (currentUser.counter || currentUser.role)) as CounterLocation;
     const form = getReportFormLines(counter, data.date);
     if (form.blockedMessage) throw new Error(form.blockedMessage);
@@ -3480,7 +3286,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
     const { nextSales: cascadedSales } = reconcileReportOpeningsChain([newReport, ...latestRef.current.dailySales]);
     commitLocalState({ dailySales: cascadedSales }, [auditEntry]);
-    await syncToServer(dirtySlices);
+    await syncToServer(dirtySlices, undefined, false, true);
     return reportId;
   };
 
@@ -3975,7 +3781,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const nextOperations = [newOp, ...latestRef.current.operations];
     const updates: Partial<WorkspaceSnapshot> = { operations: nextOperations };
-    if (data.type === 'EXPENSE' || data.type === 'WAGE') {
+    if (data.type === 'EXPENSE' || data.type === 'WAGE' || data.type === 'ROOM') {
       const synced = resyncNormalSalesForDates([data.date], nextOperations, latestRef.current.dailySales);
       if (synced.changed) {
         updates.dailySales = synced.nextSales;
@@ -4048,7 +3854,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
 
     const nextOperations = latestRef.current.operations.filter(o => o.operationId !== operationId);
     const updates: Partial<WorkspaceSnapshot> = { operations: nextOperations };
-    if (op.type === 'EXPENSE' || op.type === 'WAGE') {
+    if (op.type === 'EXPENSE' || op.type === 'WAGE' || op.type === 'ROOM') {
       const synced = resyncNormalSalesForDates([op.date], nextOperations, latestRef.current.dailySales);
       if (synced.changed) {
         updates.dailySales = synced.nextSales;
@@ -4083,7 +3889,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
 
     const updates: Partial<WorkspaceSnapshot> = { operations: nextOps };
-    if (op.type === 'EXPENSE' || op.type === 'WAGE') {
+    if (op.type === 'EXPENSE' || op.type === 'WAGE' || op.type === 'ROOM') {
       const synced = resyncNormalSalesForDates([op.date], nextOps, latestRef.current.dailySales);
       if (synced.changed) {
         updates.dailySales = synced.nextSales;
@@ -4480,6 +4286,8 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         retryCloudConnection,
         syncStatus,
         lastSyncTime,
+        pendingSyncCount: pendingSyncSlices.length,
+        pendingSyncSlices,
         triggerManualSync,
         pendingRequests: requests.filter(r => r.status === 'Pending'),
         latestRequestAlert,

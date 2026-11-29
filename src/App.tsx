@@ -7,7 +7,7 @@ import React, { useState } from 'react';
 import { StockProvider, useStock } from './context/StockContext';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Header } from './components/Header';
-import { BellRing, X } from 'lucide-react';
+import { BellRing, X, AlertTriangle, RefreshCw } from 'lucide-react';
 import { Sidebar } from './components/Sidebar';
 import { PasswordModal } from './components/PasswordModal';
 import { LoginView } from './views/LoginView';
@@ -25,9 +25,20 @@ import { PurchasesView } from './views/PurchasesView';
 import { ProductsView } from './views/ProductsView';
 import { UsersView } from './views/UsersView';
 import { AuditView } from './views/AuditView';
+import { ReportsView } from './views/ReportsView';
 
 const MainLayout: React.FC = () => {
-  const { currentUser, cloudAccessStatus, latestRequestAlert, dismissRequestAlert } = useStock();
+  const {
+    currentUser,
+    cloudAccessStatus,
+    syncStatus,
+    pendingSyncCount,
+    pendingSyncSlices,
+    cloudError,
+    triggerManualSync,
+    latestRequestAlert,
+    dismissRequestAlert
+  } = useStock();
   const [currentTab, setCurrentTab] = useState<string>('dashboard');
   const [isPasswordModalOpen, setIsPasswordModalOpen] = useState<boolean>(false);
 
@@ -37,6 +48,7 @@ const MainLayout: React.FC = () => {
 
   const isAdmin = currentUser?.role === 'ADMIN';
   const isAcUser = currentUser?.counter === 'AC' || currentUser?.role === 'AC';
+  const showSyncWarning = pendingSyncCount > 0 || syncStatus === 'offline';
 
   const renderActiveView = () => {
     switch (currentTab) {
@@ -58,6 +70,8 @@ const MainLayout: React.FC = () => {
         return <DamageView />;
       case 'closing':
         return <ConsolidatedReportView />;
+      case 'reports':
+        return isAdmin ? <ReportsView /> : <DashboardView onNavigate={(tab) => setCurrentTab(tab)} />;
       case 'approvals':
         return <ApprovalsView onNavigateToSales={() => setCurrentTab(isAdmin ? 'closing' : 'sales')} />;
       case 'purchases':
@@ -77,6 +91,37 @@ const MainLayout: React.FC = () => {
     <div className="min-h-screen bg-stone-100 dark:bg-stone-950 text-stone-900 dark:text-stone-100 flex flex-col font-sans transition-colors duration-150 print:bg-white print:text-slate-900">
       {/* Top Application Header */}
       <Header onOpenPasswordModal={() => setIsPasswordModalOpen(true)} onNavigate={setCurrentTab} />
+
+      {/* Persistent Unsaved Cloud Changes / Offline Warning Banner */}
+      {showSyncWarning && (
+        <div
+          role="alert"
+          className="no-print border-b border-rose-300 bg-rose-50 px-4 py-2.5 text-xs text-rose-900 dark:border-rose-900/60 dark:bg-rose-950/60 dark:text-rose-200 flex flex-wrap items-center justify-between gap-2 md:px-6"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertTriangle className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+            <div className="min-w-0">
+              <span className="font-bold">
+                {pendingSyncCount > 0
+                  ? `${pendingSyncCount} local change${pendingSyncCount === 1 ? '' : 's'} not yet saved to Cloud (${pendingSyncSlices.join(', ')}).`
+                  : 'Cloud Sync is currently offline.'}
+              </span>{' '}
+              <span className="opacity-90">
+                {cloudError || 'Check your internet connection before closing or refreshing this page.'}
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={syncStatus === 'syncing'}
+            onClick={() => void triggerManualSync()}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-rose-600 px-3 py-1.5 text-[11px] font-bold text-white shadow-xs hover:bg-rose-700 disabled:opacity-60 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${syncStatus === 'syncing' ? 'animate-spin' : ''}`} />
+            <span>{syncStatus === 'syncing' ? 'Syncing...' : 'Retry Sync Now'}</span>
+          </button>
+        </div>
+      )}
 
       {/* Main Body */}
       <div className="flex-1 flex flex-col md:flex-row">

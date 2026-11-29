@@ -5,6 +5,8 @@ import {
   Bell, BellRing, Volume2, VolumeX, CheckCircle2
 } from 'lucide-react';
 
+import { getLocalTodayISO } from '../utils/dateUtils';
+
 export const Header: React.FC<{ onOpenPasswordModal: () => void; onNavigate?: (tab: string) => void }> = ({
   onOpenPasswordModal,
   onNavigate
@@ -19,6 +21,7 @@ export const Header: React.FC<{ onOpenPasswordModal: () => void; onNavigate?: (t
     firebaseUser,
     syncStatus,
     lastSyncTime,
+    pendingSyncCount,
     triggerManualSync,
     pendingRequests,
     soundEnabled,
@@ -56,7 +59,7 @@ export const Header: React.FC<{ onOpenPasswordModal: () => void; onNavigate?: (t
     }
   };
 
-  const todayISO = new Date().toISOString().slice(0, 10);
+  const todayISO = getLocalTodayISO();
 
   return (
     <header className="no-print sticky top-0 z-30 flex items-center justify-between gap-4 border-b border-slate-800 bg-[#0e2540] px-4 py-3 text-white shadow-md dark:border-slate-800 dark:bg-slate-900 md:px-6">
@@ -107,18 +110,40 @@ export const Header: React.FC<{ onOpenPasswordModal: () => void; onNavigate?: (t
         <button
           type="button"
           onClick={triggerManualSync}
-          title={`Live Firebase Cloud Sync (${firebaseUser?.email || 'Connected'}): ${syncStatus === 'synced' ? 'All devices synchronized in real time' : syncStatus === 'syncing' ? 'Syncing...' : 'Offline'} · Last sync: ${lastSyncTime}. Click to refresh.`}
+          title={`Live Firebase Cloud Sync (${firebaseUser?.email || 'Connected'}): ${
+            syncStatus === 'syncing'
+              ? 'Syncing...'
+              : pendingSyncCount > 0
+              ? `${pendingSyncCount} local change(s) pending sync`
+              : syncStatus === 'synced'
+              ? 'All devices synchronized in real time'
+              : 'Offline'
+          } · Last sync: ${lastSyncTime}. Click to sync/refresh.`}
           className={`flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-all cursor-pointer ${
-            syncStatus === 'synced'
-              ? 'border-emerald-600/40 bg-emerald-950/40 text-emerald-300 hover:bg-emerald-900/50'
-              : syncStatus === 'syncing'
+            syncStatus === 'syncing'
               ? 'border-amber-600/40 bg-amber-950/40 text-amber-300 animate-pulse'
-              : 'border-slate-700 bg-slate-800 text-slate-400 hover:bg-slate-700'
+              : pendingSyncCount > 0 || syncStatus === 'offline'
+              ? 'border-rose-500/60 bg-rose-950/60 text-rose-200 hover:bg-rose-900/60'
+              : 'border-emerald-600/40 bg-emerald-950/40 text-emerald-300 hover:bg-emerald-900/50'
           }`}
         >
-          <RefreshCw className={`h-3 w-3 ${syncStatus === 'syncing' ? 'animate-spin text-amber-300' : 'text-emerald-400'}`} />
+          <RefreshCw
+            className={`h-3 w-3 ${
+              syncStatus === 'syncing'
+                ? 'animate-spin text-amber-300'
+                : pendingSyncCount > 0 || syncStatus === 'offline'
+                ? 'text-rose-300'
+                : 'text-emerald-400'
+            }`}
+          />
           <span className="hidden sm:inline font-mono text-[10px]">
-            {syncStatus === 'synced' ? 'Cloud Live' : syncStatus === 'syncing' ? 'Syncing...' : 'Offline'}
+            {syncStatus === 'syncing'
+              ? 'Syncing...'
+              : pendingSyncCount > 0
+              ? `Pending (${pendingSyncCount})`
+              : syncStatus === 'synced'
+              ? 'Cloud Live'
+              : 'Offline'}
           </span>
         </button>
 

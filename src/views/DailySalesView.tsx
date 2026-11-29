@@ -22,19 +22,23 @@ import {
   Search,
   FileSpreadsheet,
   Lock,
-  EyeOff
+  EyeOff,
+  Maximize2,
+  Minimize2
 } from 'lucide-react';
 import { DailySalesReport, CounterLocation } from '../types';
 import { CATEGORY_ORDER, matchesSearchQuery, sortProductsCategoryWise } from '../data/initialData';
 import {
   computeShiftReconciliation,
   getNormalCashBreakdownForDate,
+  getNormalRoomRentBreakdownForDate,
   getReportReconciliation
 } from '../utils/reconciliation';
 import {
   PrintableDailySalesSheet,
   PrintableConsolidatedShiftSheet
 } from '../components/DailySalesPrintSheet';
+import { getLocalTodayISO } from '../utils/dateUtils';
 
 interface DailySalesDraft {
   closingInputs: Record<string, string>;
@@ -158,7 +162,7 @@ export const DailySalesView: React.FC = () => {
   const isAdmin = currentUser?.role === 'ADMIN';
   const counter: CounterLocation = currentUser?.counter || 'NORMAL';
 
-  const todayISO = new Date().toISOString().slice(0, 10);
+  const todayISO = getLocalTodayISO();
 
   const initialBootRef = useRef<{ date: string; draft: DailySalesDraft | null } | null>(null);
   if (initialBootRef.current === null) {
@@ -265,6 +269,7 @@ export const DailySalesView: React.FC = () => {
   const [justSubmittedReportId, setJustSubmittedReportId] = useState<string | null>(null);
   const [printMode, setPrintMode] = useState<'DEFAULT' | 'DAILY_SALES' | 'CONSOLIDATED_SHIFT'>('DEFAULT');
   const [printReportTarget, setPrintReportTarget] = useState<DailySalesReport | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
   const printTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -276,9 +281,14 @@ export const DailySalesView: React.FC = () => {
         printTimerRef.current = null;
       }
     };
+    const exitFullscreenForPrint = () => {
+      setIsFullscreen(false);
+    };
     window.addEventListener('afterprint', resetPrintMode);
+    window.addEventListener('beforeprint', exitFullscreenForPrint);
     return () => {
       window.removeEventListener('afterprint', resetPrintMode);
+      window.removeEventListener('beforeprint', exitFullscreenForPrint);
       if (printTimerRef.current !== null) {
         window.clearTimeout(printTimerRef.current);
       }
@@ -286,6 +296,7 @@ export const DailySalesView: React.FC = () => {
   }, []);
 
   const triggerPrintMode = (mode: 'DAILY_SALES' | 'CONSOLIDATED_SHIFT', report?: DailySalesReport | null) => {
+    setIsFullscreen(false);
     if (printTimerRef.current !== null) {
       window.clearTimeout(printTimerRef.current);
     }
@@ -638,6 +649,10 @@ export const DailySalesView: React.FC = () => {
     counter === 'NORMAL'
       ? getNormalCashBreakdownForDate(operations, reportDate)
       : { expensesTotal: 0, wagesTotal: 0, combinedTotal: 0 };
+  const dayRoomRentBreakdown =
+    counter === 'NORMAL'
+      ? getNormalRoomRentBreakdownForDate(operations, reportDate)
+      : { roomCash: 0, roomUpi: 0, roomTotal: 0, roomCount: 0 };
 
   const filteredLines = sortProductsCategoryWise(
     availableLineCalculations.filter(l => {
@@ -660,6 +675,24 @@ export const DailySalesView: React.FC = () => {
   // Submission Preview State
   const [showSubmitPreview, setShowSubmitPreview] = useState(false);
   const [isSubmittingDailyReport, setIsSubmittingDailyReport] = useState(false);
+
+  // Auto-exit full-screen if shift becomes blocked or admin switches, and support Escape key exit
+  useEffect(() => {
+    if (isAdmin || formState.blockedMessage) {
+      setIsFullscreen(false);
+    }
+  }, [isAdmin, formState.blockedMessage]);
+
+  useEffect(() => {
+    if (!isFullscreen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !showSubmitPreview && !shareText && !viewingReport) {
+        setIsFullscreen(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isFullscreen, showSubmitPreview, shareText, viewingReport]);
 
   // Validate and Open Preview
   const handleOpenSubmitPreview = () => {
@@ -716,6 +749,7 @@ export const DailySalesView: React.FC = () => {
         clearActiveDraftDate(counter);
       }
       setShowSubmitPreview(false);
+      setIsFullscreen(false);
       setJustSubmittedReportId(reportId);
       setStatusMessage({ type: 'ok', text: `Shift report ${reportId} auto-approved and recorded! Stock decremented and immediately reflected in Consolidated Report. Use the Print Daily Sales or Print Consolidated buttons below if needed.` });
       setClosingInputs({});
@@ -749,8 +783,13 @@ export const DailySalesView: React.FC = () => {
     txt += `\n*TOTALS:*\n`;
     txt += `Bottles Sold: ${report.totalSoldQty}\n`;
     txt += `Calculated Sales: ${formatCurrency(report.totalSalesValue)}\n`;
+    if (report.counter === 'NORMAL' && rec.roomRentTotal > 0) {
+      txt += `Plus Synced Room Rent: +${formatCurrency(rec.roomRentTotal)} (Cash ${formatCurrency(rec.roomRentCash)} | UPI/Card ${formatCurrency(rec.roomRentUpi)})\n`;
+    }
     if (rec.shopOutflowsCredited > 0) {
       txt += `Less Shop Expenses & Wages (Normal Cash): -${formatCurrency(rec.shopOutflowsCredited)}\n`;
+    }
+    if (rec.roomRentTotal > 0 || rec.shopOutflowsCredited > 0) {
       txt += `Expected Drawer Total: ${formatCurrency(rec.expectedDrawerTotal)}\n`;
     }
     txt += `Cash Received: ${formatCurrency(report.cashAmount)}\n`;
@@ -847,6 +886,7 @@ export const DailySalesView: React.FC = () => {
         cash: 0,
         upi: 0,
         acCharges: 0,
+        roomRentTotal: 0,
         shopOutflowsCredited: 0,
         expectedDrawerTotal: 0,
         recordedAmount: 0,
@@ -923,6 +963,7 @@ export const DailySalesView: React.FC = () => {
       cash,
       upi,
       acCharges,
+      roomRentTotal: editRec.roomRentTotal,
       shopOutflowsCredited: editRec.shopOutflowsCredited,
       expectedDrawerTotal: editRec.expectedDrawerTotal,
       recordedAmount: editRec.collectedTotal,
@@ -1285,12 +1326,22 @@ export const DailySalesView: React.FC = () => {
                         <div className="font-mono tabular-nums text-sm font-bold text-emerald-700 dark:text-emerald-400">
                           {formatCurrency(activeShiftReport.totalSalesValue)}
                         </div>
+                        {activeShiftReport.counter === 'NORMAL' && shiftRec.roomRentTotal > 0 && (
+                          <div className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            +Room: +{formatCurrency(shiftRec.roomRentTotal)}
+                          </div>
+                        )}
                       </div>
                       <div className="rounded-lg bg-slate-50 p-2.5 dark:bg-slate-800/70">
                         <span className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">Total Collected</span>
                         <div className="font-mono tabular-nums text-sm font-bold text-slate-900 dark:text-white">
                           {formatCurrency(activeShiftReport.recordedAmount)}
                         </div>
+                        {(shiftRec.roomRentTotal > 0 || shiftRec.shopOutflowsCredited > 0) && (
+                          <div className="text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            Expected: {formatCurrency(shiftRec.expectedDrawerTotal)}
+                          </div>
+                        )}
                       </div>
                       <div className="rounded-lg bg-slate-50 p-2.5 dark:bg-slate-800/70">
                         <span className="text-[10px] font-semibold uppercase text-slate-500 dark:text-slate-400">Staff Difference</span>
@@ -1357,8 +1408,76 @@ export const DailySalesView: React.FC = () => {
               </div>
             </div>
           ) : (
-            <div className="space-y-5">
+            <div
+              className={
+                isFullscreen
+                  ? 'fixed inset-0 z-40 overflow-y-auto bg-slate-50 p-3 sm:p-5 dark:bg-slate-950 space-y-3.5'
+                  : 'space-y-5'
+              }
+            >
+              {isFullscreen && (
+                <div className="no-print flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-200 bg-white px-4 py-2.5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-xs">
+                    <span className="font-bold text-slate-900 dark:text-white whitespace-nowrap">
+                      Daily Sales · {counter === 'NORMAL' ? 'Normal Counter' : 'AC Counter'}
+                    </span>
+                    <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                    <span className="font-mono tabular-nums font-semibold text-slate-700 dark:text-slate-200">
+                      {reportDate}
+                    </span>
+                    <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                    <div className="flex items-center gap-1.5">
+                      <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        Cashier:
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Cashier name *"
+                        value={cashierName}
+                        onChange={e => setCashierName(e.target.value)}
+                        className="w-32 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                      />
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <label className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        Helper:
+                      </label>
+                      <input
+                        type="text"
+                        placeholder="Helper name *"
+                        value={helperName}
+                        onChange={e => setHelperName(e.target.value)}
+                        className="w-32 rounded-lg border border-slate-200 bg-slate-50 px-2 py-1 text-xs font-medium text-slate-900 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                      />
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsFullscreen(false)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    title="Exit full screen (Esc)"
+                  >
+                    <Minimize2 className="h-3.5 w-3.5" />
+                    <span>Minimize (Esc)</span>
+                  </button>
+                </div>
+              )}
+
+              {isFullscreen && statusMessage && (
+                <div
+                  className={`no-print rounded-xl border p-3 text-xs font-semibold ${
+                    statusMessage.type === 'ok'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                      : 'border-red-200 bg-red-50 text-red-800 dark:border-red-800 dark:bg-red-950/60 dark:text-red-300'
+                  }`}
+                >
+                  {statusMessage.text}
+                </div>
+              )}
+
               {/* STAFF ON DUTY - CASHIER & HELPER AT THE TOP */}
+              {!isFullscreen && (
               <div className="rounded-2xl border border-amber-200/90 bg-gradient-to-r from-amber-50/80 via-white to-amber-50/50 p-4 sm:p-5 shadow-xs dark:border-amber-900/40 dark:from-slate-900 dark:via-slate-900 dark:to-slate-800/80">
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 mb-3 border-b border-amber-200/50 dark:border-slate-800">
                   <div className="flex items-center gap-2.5">
@@ -1458,6 +1577,7 @@ export const DailySalesView: React.FC = () => {
                   </div>
                 </div>
               </div>
+              )}
 
               {/* Filter tools */}
               <div className="no-print rounded-xl border border-slate-200 bg-white p-3.5 shadow-xs dark:border-slate-800 dark:bg-slate-900 flex flex-wrap items-center justify-between gap-3">
@@ -1495,14 +1615,39 @@ export const DailySalesView: React.FC = () => {
                   </label>
                 </div>
 
-                <div className="text-xs text-slate-500">
-                  Available Items: <strong className="font-mono text-slate-700 dark:text-slate-200">{filteredLines.length}</strong> of <strong className="font-mono text-slate-700 dark:text-slate-200">{availableLineCalculations.length}</strong> stocked (<span className="font-mono">{totalAvailableBottles} btls</span>) · Counter Stock synced · Leave blank for 0 sold
+                <div className="flex flex-wrap items-center gap-3">
+                  <div className="text-xs text-slate-500">
+                    Available Items: <strong className="font-mono tabular-nums text-slate-700 dark:text-slate-200">{filteredLines.length}</strong> of <strong className="font-mono tabular-nums text-slate-700 dark:text-slate-200">{availableLineCalculations.length}</strong> stocked (<span className="font-mono tabular-nums">{totalAvailableBottles} btls</span>) · Counter Stock synced · Leave blank for 0 sold
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setIsFullscreen(prev => !prev)}
+                    className="inline-flex items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                    title={isFullscreen ? 'Minimize workspace (Esc)' : 'Maximize workspace to full screen'}
+                  >
+                    {isFullscreen ? (
+                      <>
+                        <Minimize2 className="h-3.5 w-3.5" />
+                        <span>Minimize</span>
+                      </>
+                    ) : (
+                      <>
+                        <Maximize2 className="h-3.5 w-3.5" />
+                        <span>Maximize</span>
+                      </>
+                    )}
+                  </button>
                 </div>
               </div>
 
               {/* Grid of Lines */}
               <div className="print-card rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden dark:border-slate-800 dark:bg-slate-900">
-                <div className="print-table-wrap overflow-x-auto max-h-[500px]">
+                <div
+                  className={`print-table-wrap overflow-x-auto ${
+                    isFullscreen ? 'min-h-[420px] max-h-[calc(100vh-215px)]' : 'max-h-[500px]'
+                  }`}
+                >
                   <table className="print-table w-full text-left text-xs border-collapse">
                     <thead className="sticky top-0 bg-slate-100 dark:bg-slate-800 font-bold uppercase text-[10px] text-slate-600 dark:text-slate-400 border-b border-slate-200 dark:border-slate-700 z-10">
                       <tr>
@@ -1605,7 +1750,7 @@ export const DailySalesView: React.FC = () => {
                   <h3 className="text-xs font-bold text-slate-900 dark:text-white uppercase tracking-wider">
                     Payment Collection Breakdown
                   </h3>
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                  <div className={counter === 'NORMAL' ? 'grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3' : 'grid grid-cols-1 sm:grid-cols-3 gap-3'}>
                     <div>
                       <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400 mb-1">
                         Cash Received (₹)
@@ -1633,25 +1778,47 @@ export const DailySalesView: React.FC = () => {
                       />
                     </div>
                     {counter === 'NORMAL' ? (
-                      <div>
-                        <div className="flex items-center justify-between gap-2 mb-1">
-                          <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                            Expenses &amp; Wages (₹)
-                          </label>
-                          <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500">
-                            Synced
-                          </span>
+                      <>
+                        <div>
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <label className="block text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                              Expenses &amp; Wages (₹)
+                            </label>
+                            <span className="text-[10px] font-medium text-slate-400 dark:text-slate-500">
+                              Synced
+                            </span>
+                          </div>
+                          <div
+                            aria-readonly="true"
+                            className="w-full rounded-lg border border-slate-200 bg-slate-100/80 px-3 py-1.5 font-mono tabular-nums text-xs font-bold text-slate-800 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100"
+                          >
+                            {formatCurrency(dayExpenseBreakdown.combinedTotal)}
+                          </div>
+                          <p className="mt-1 text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            Exp: {formatCurrency(dayExpenseBreakdown.expensesTotal)} · Wages: {formatCurrency(dayExpenseBreakdown.wagesTotal)}
+                          </p>
                         </div>
-                        <div
-                          aria-readonly="true"
-                          className="w-full rounded-lg border border-slate-200 bg-slate-100/80 px-3 py-1.5 font-mono tabular-nums text-xs font-bold text-slate-800 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-100"
-                        >
-                          {formatCurrency(dayExpenseBreakdown.combinedTotal)}
+
+                        <div>
+                          <div className="flex items-center justify-between gap-2 mb-1">
+                            <label className="block text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                              Room Rent (₹)
+                            </label>
+                            <span className="text-[10px] font-medium text-emerald-600/80 dark:text-emerald-400/80">
+                              Synced
+                            </span>
+                          </div>
+                          <div
+                            aria-readonly="true"
+                            className="w-full rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-1.5 font-mono tabular-nums text-xs font-bold text-emerald-900 dark:border-emerald-800/70 dark:bg-emerald-950/30 dark:text-emerald-200"
+                          >
+                            {formatCurrency(dayRoomRentBreakdown.roomTotal)}
+                          </div>
+                          <p className="mt-1 text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                            Cash: {formatCurrency(dayRoomRentBreakdown.roomCash)} · UPI/Card: {formatCurrency(dayRoomRentBreakdown.roomUpi)}
+                          </p>
                         </div>
-                        <p className="mt-1 text-[10px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                          Exp: {formatCurrency(dayExpenseBreakdown.expensesTotal)} · Wages: {formatCurrency(dayExpenseBreakdown.wagesTotal)}
-                        </p>
-                      </div>
+                      </>
                     ) : (
                       <div>
                         <label className="block text-[11px] font-bold text-purple-700 dark:text-purple-300 mb-1">
@@ -1670,16 +1837,28 @@ export const DailySalesView: React.FC = () => {
                     )}
                   </div>
 
-                  {counter === 'NORMAL' && shopOutflowsTotal > 0 && (
-                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300 space-y-0.5">
-                      <div className="flex items-center justify-between">
-                        <span className="font-semibold">Shop Expenses &amp; Wages Paid from Normal Cash ({reportDate})</span>
-                        <span className="font-mono font-bold text-slate-900 dark:text-white">
-                          -{formatCurrency(shopOutflowsCredited)}
-                        </span>
-                      </div>
+                  {counter === 'NORMAL' && (shopOutflowsTotal > 0 || dayRoomRentBreakdown.roomTotal > 0) && (
+                    <div className="rounded-lg border border-slate-200 bg-slate-50 p-2.5 text-[11px] text-slate-700 dark:border-slate-700 dark:bg-slate-800/70 dark:text-slate-300 space-y-1">
+                      {dayRoomRentBreakdown.roomTotal > 0 && (
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold text-emerald-800 dark:text-emerald-300">
+                            Room Rent Collected ({dayRoomRentBreakdown.roomCount} {dayRoomRentBreakdown.roomCount === 1 ? 'room' : 'rooms'} · {reportDate})
+                          </span>
+                          <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-300">
+                            +{formatCurrency(dayRoomRentBreakdown.roomTotal)}
+                          </span>
+                        </div>
+                      )}
+                      {shopOutflowsTotal > 0 && (
+                        <div className="flex items-center justify-between">
+                          <span className="font-semibold">Shop Expenses &amp; Wages Paid from Normal Cash ({reportDate})</span>
+                          <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">
+                            -{formatCurrency(shopOutflowsCredited)}
+                          </span>
+                        </div>
+                      )}
                       <div className="text-[10px] text-slate-500 dark:text-slate-400">
-                        Automatically credited to Normal drawer · Expected Cash + UPI: <strong className="font-mono text-slate-800 dark:text-slate-200">{formatCurrency(expectedTotal)}</strong>
+                        Synced to Normal drawer · Expected Cash + UPI: <strong className="font-mono tabular-nums text-slate-800 dark:text-slate-200">{formatCurrency(expectedTotal)}</strong>
                         {shopOutflowsTotal > shopOutflowsCredited && (
                           <span> · Unabsorbed ({formatCurrency(shopOutflowsTotal - shopOutflowsCredited)}) tracked in Consolidated outflows</span>
                         )}
@@ -1722,17 +1901,23 @@ export const DailySalesView: React.FC = () => {
                         <span className="text-slate-500">Calculated Stock Value (Gross Sales):</span>
                         <span className="font-mono tabular-nums font-bold text-emerald-600">{formatCurrency(formCalculatedTotalValue)}</span>
                       </div>
+                      {counter === 'NORMAL' && dayRoomRentBreakdown.roomTotal > 0 && (
+                        <div className="flex items-center justify-between py-1 border-b border-slate-100 dark:border-slate-800">
+                          <span className="text-emerald-700 dark:text-emerald-400">Plus: Synced Room Rent (Normal Counter):</span>
+                          <span className="font-mono tabular-nums font-bold text-emerald-700 dark:text-emerald-400">+{formatCurrency(dayRoomRentBreakdown.roomTotal)}</span>
+                        </div>
+                      )}
                       {counter === 'NORMAL' && shopOutflowsTotal > 0 && (
-                        <>
-                          <div className="flex items-center justify-between py-1 border-b border-slate-100 dark:border-slate-800">
-                            <span className="text-slate-500">Less: Shop Expenses &amp; Wages (Normal Cash):</span>
-                            <span className="font-mono tabular-nums font-bold text-slate-700 dark:text-slate-300">-{formatCurrency(shopOutflowsCredited)}</span>
-                          </div>
-                          <div className="flex items-center justify-between py-1 border-b border-slate-100 dark:border-slate-800">
-                            <span className="text-slate-700 dark:text-slate-300 font-semibold">Expected Normal Drawer Total:</span>
-                            <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">{formatCurrency(expectedTotal)}</span>
-                          </div>
-                        </>
+                        <div className="flex items-center justify-between py-1 border-b border-slate-100 dark:border-slate-800">
+                          <span className="text-slate-500">Less: Shop Expenses &amp; Wages (Normal Cash):</span>
+                          <span className="font-mono tabular-nums font-bold text-slate-700 dark:text-slate-300">-{formatCurrency(shopOutflowsCredited)}</span>
+                        </div>
+                      )}
+                      {counter === 'NORMAL' && (shopOutflowsTotal > 0 || dayRoomRentBreakdown.roomTotal > 0) && (
+                        <div className="flex items-center justify-between py-1 border-b border-slate-100 dark:border-slate-800">
+                          <span className="text-slate-700 dark:text-slate-300 font-semibold">Expected Normal Drawer Total:</span>
+                          <span className="font-mono tabular-nums font-bold text-slate-900 dark:text-white">{formatCurrency(expectedTotal)}</span>
+                        </div>
                       )}
                       {counter === 'AC' && (
                         <div className="flex items-center justify-between py-1 border-b border-slate-100 dark:border-slate-800">
@@ -1782,12 +1967,20 @@ export const DailySalesView: React.FC = () => {
                     </span>
                   </div>
                   {counter === 'NORMAL' && (
-                    <div>
-                      <span className="text-slate-500 dark:text-slate-400">Expense &amp; Wages:</span>
-                      <span className="ml-1 font-mono tabular-nums font-black text-slate-900 dark:text-white">
-                        {formatCurrency(dayExpenseBreakdown.combinedTotal)}
-                      </span>
-                    </div>
+                    <>
+                      <div>
+                        <span className="text-slate-500 dark:text-slate-400">Expense &amp; Wages:</span>
+                        <span className="ml-1 font-mono tabular-nums font-black text-slate-900 dark:text-white">
+                          {formatCurrency(dayExpenseBreakdown.combinedTotal)}
+                        </span>
+                      </div>
+                      <div>
+                        <span className="text-slate-500 dark:text-slate-400">Room Rent:</span>
+                        <span className="ml-1 font-mono tabular-nums font-black text-emerald-700 dark:text-emerald-400">
+                          {formatCurrency(dayRoomRentBreakdown.roomTotal)}
+                        </span>
+                      </div>
+                    </>
                   )}
                 </div>
 
@@ -1838,7 +2031,9 @@ export const DailySalesView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      const txt = `*MM Residency - Draft Report*\nDate: ${reportDate}\nSold Bottles: ${formCalculatedSoldBottles}\nCalculated Value: ${formatCurrency(formCalculatedTotalValue)}\nPayment: ${formatCurrency(totalPaymentReceived)}`;
+                      const roomLine = counter === 'NORMAL' && dayRoomRentBreakdown.roomTotal > 0 ? `\nRoom Rent (Synced): +${formatCurrency(dayRoomRentBreakdown.roomTotal)}` : '';
+                      const expLine = counter === 'NORMAL' && dayExpenseBreakdown.combinedTotal > 0 ? `\nExpenses & Wages: -${formatCurrency(dayExpenseBreakdown.combinedTotal)}` : '';
+                      const txt = `*MM Residency - Draft Report*\nDate: ${reportDate}\nSold Bottles: ${formCalculatedSoldBottles}\nCalculated Value: ${formatCurrency(formCalculatedTotalValue)}${roomLine}${expLine}\nExpected Drawer: ${formatCurrency(expectedTotal)}\nPayment: ${formatCurrency(totalPaymentReceived)}`;
                       setShareText(txt);
                     }}
                     className="flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
@@ -1943,6 +2138,11 @@ export const DailySalesView: React.FC = () => {
                     </td>
                     <td className="py-3 px-4 font-mono font-bold text-slate-900 dark:text-white">
                       <div>{formatCurrency(report.recordedAmount)}</div>
+                      {report.counter === 'NORMAL' && repRec.roomRentTotal > 0 && (
+                        <div className="text-[10px] font-normal text-emerald-600 dark:text-emerald-400">
+                          +Room: +{formatCurrency(repRec.roomRentTotal)}
+                        </div>
+                      )}
                       {repRec.shopOutflowsCredited > 0 && (
                         <div className="text-[10px] font-normal text-slate-500 dark:text-slate-400">
                           Exp/Wages: -{formatCurrency(repRec.shopOutflowsCredited)}
@@ -2222,6 +2422,11 @@ export const DailySalesView: React.FC = () => {
                   <div className="rounded-lg bg-slate-50 p-2.5 dark:bg-slate-800/60">
                     <span className="text-slate-500">Updated Sales Value</span>
                     <div className="font-mono text-base font-bold text-emerald-600">{formatCurrency(editPreview.totalSalesValue)}</div>
+                    {activeViewingReport.counter === 'NORMAL' && editPreview.roomRentTotal > 0 && (
+                      <div className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5 font-mono">
+                        +Room Rent: +{formatCurrency(editPreview.roomRentTotal)}
+                      </div>
+                    )}
                     {editPreview.shopOutflowsCredited > 0 && (
                       <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
                         Less Exp/Wages: -{formatCurrency(editPreview.shopOutflowsCredited)}
@@ -2231,7 +2436,7 @@ export const DailySalesView: React.FC = () => {
                   <div className="rounded-lg bg-slate-50 p-2.5 dark:bg-slate-800/60">
                     <span className="text-slate-500">Total Collected</span>
                     <div className="font-mono text-base font-bold text-slate-900 dark:text-white">{formatCurrency(editPreview.recordedAmount)}</div>
-                    {editPreview.shopOutflowsCredited > 0 && (
+                    {(editPreview.shopOutflowsCredited > 0 || editPreview.roomRentTotal > 0) && (
                       <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
                         Expected: {formatCurrency(editPreview.expectedDrawerTotal)}
                       </div>
@@ -2409,6 +2614,11 @@ export const DailySalesView: React.FC = () => {
                       <div className="rounded-lg bg-slate-50 p-2.5 dark:bg-slate-800/60">
                         <span className="text-slate-500">Sales Value</span>
                         <div className="font-mono text-base font-bold text-emerald-600">{formatCurrency(activeViewingReport.totalSalesValue)}</div>
+                        {activeViewingReport.counter === 'NORMAL' && viewRec.roomRentTotal > 0 && (
+                          <div className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5 font-mono">
+                            +Room Rent: +{formatCurrency(viewRec.roomRentTotal)}
+                          </div>
+                        )}
                         {viewRec.shopOutflowsCredited > 0 && (
                           <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
                             Less Exp/Wages: -{formatCurrency(viewRec.shopOutflowsCredited)}
@@ -2420,7 +2630,7 @@ export const DailySalesView: React.FC = () => {
                         <div className="font-mono text-base font-bold text-slate-900 dark:text-white">
                           {formatCurrency(activeViewingReport.cashAmount)} / {formatCurrency(activeViewingReport.upiAmount)}
                         </div>
-                        {viewRec.shopOutflowsCredited > 0 && (
+                        {(viewRec.shopOutflowsCredited > 0 || viewRec.roomRentTotal > 0) && (
                           <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
                             Expected Drawer: {formatCurrency(viewRec.expectedDrawerTotal)}
                           </div>
@@ -2568,8 +2778,13 @@ export const DailySalesView: React.FC = () => {
                         <button
                           type="button"
                           onClick={async () => {
-                            await reviewDailySales(activeViewingReport.reportId, 'REJECT', 'Rejected by admin');
-                            setViewingReport(null);
+                            try {
+                              await reviewDailySales(activeViewingReport.reportId, 'REJECT', 'Rejected by admin');
+                              setViewingReport(null);
+                              setStatusMessage({ type: 'ok', text: `Report ${activeViewingReport.reportId} rejected.` });
+                            } catch (err: any) {
+                              setStatusMessage({ type: 'err', text: err?.message || 'Failed to reject report.' });
+                            }
                           }}
                           className="rounded-lg bg-red-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-red-700 cursor-pointer"
                         >
@@ -2578,8 +2793,13 @@ export const DailySalesView: React.FC = () => {
                         <button
                           type="button"
                           onClick={async () => {
-                            await reviewDailySales(activeViewingReport.reportId, 'APPROVE');
-                            setViewingReport(null);
+                            try {
+                              await reviewDailySales(activeViewingReport.reportId, 'APPROVE');
+                              setViewingReport(null);
+                              setStatusMessage({ type: 'ok', text: `Report ${activeViewingReport.reportId} approved.` });
+                            } catch (err: any) {
+                              setStatusMessage({ type: 'err', text: err?.message || 'Failed to approve report.' });
+                            }
                           }}
                           className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 cursor-pointer"
                         >
@@ -2845,7 +3065,7 @@ export const DailySalesView: React.FC = () => {
             </div>
 
             {/* Financial Summary Tiles */}
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs">
+            <div className={counter === 'NORMAL' ? 'grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5 text-xs' : 'grid grid-cols-2 sm:grid-cols-5 gap-2.5 text-xs'}>
               <div className="rounded-xl bg-amber-50/70 p-3 dark:bg-amber-950/30 border border-amber-200/60 dark:border-amber-900/40">
                 <span className="text-[10px] font-bold text-amber-800 dark:text-amber-300 uppercase">Bottles Sold</span>
                 <div className="font-mono tabular-nums text-base font-black text-amber-950 dark:text-amber-200 mt-0.5">
@@ -2876,6 +3096,15 @@ export const DailySalesView: React.FC = () => {
                     </div>
                     <span className="text-[10px] font-mono tabular-nums text-slate-400 dark:text-slate-500">
                       Exp {formatCurrency(dayExpenseBreakdown.expensesTotal)} · Wages {formatCurrency(dayExpenseBreakdown.wagesTotal)}
+                    </span>
+                  </div>
+                  <div className="rounded-xl bg-emerald-50/60 p-3 dark:bg-emerald-950/25 border border-emerald-200/70 dark:border-emerald-800/60">
+                    <span className="text-[10px] font-bold text-emerald-800 dark:text-emerald-300 uppercase">Room Rent</span>
+                    <div className="font-mono tabular-nums text-base font-bold text-emerald-900 dark:text-emerald-200 mt-0.5">
+                      +{formatCurrency(dayRoomRentBreakdown.roomTotal)}
+                    </div>
+                    <span className="text-[10px] font-mono tabular-nums text-emerald-700/80 dark:text-emerald-400/80">
+                      Cash {formatCurrency(dayRoomRentBreakdown.roomCash)} · UPI {formatCurrency(dayRoomRentBreakdown.roomUpi)}
                     </span>
                   </div>
                 </>

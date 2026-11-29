@@ -38,11 +38,19 @@ export const PrintableDailySalesSheet: React.FC<PrintableDailySalesSheetProps> =
         <div className="text-right font-mono tabular-nums">
           <div><strong>Bottles Sold:</strong> {report.totalSoldQty} btls</div>
           <div><strong>Liquor Sales:</strong> {formatCurrency(report.totalSalesValue)}</div>
+          {report.counter === 'NORMAL' && viewRec.roomRentTotal > 0 && (
+            <div>
+              <strong>Plus Synced Room Rent:</strong> +{formatCurrency(viewRec.roomRentTotal)}{' '}
+              <span className="text-[10px]">
+                (Cash {formatCurrency(viewRec.roomRentCash)} · UPI/Card {formatCurrency(viewRec.roomRentUpi)})
+              </span>
+            </div>
+          )}
           {viewRec.shopOutflowsCredited > 0 && (
-            <>
-              <div><strong>Less Shop Expenses &amp; Wages (Normal Cash):</strong> -{formatCurrency(viewRec.shopOutflowsCredited)}</div>
-              <div><strong>Expected Drawer Total:</strong> {formatCurrency(viewRec.expectedDrawerTotal)}</div>
-            </>
+            <div><strong>Less Shop Expenses &amp; Wages (Normal Cash):</strong> -{formatCurrency(viewRec.shopOutflowsCredited)}</div>
+          )}
+          {(viewRec.shopOutflowsCredited > 0 || viewRec.roomRentTotal > 0) && (
+            <div><strong>Expected Drawer Total:</strong> {formatCurrency(viewRec.expectedDrawerTotal)}</div>
           )}
           {report.counter === 'AC' && (
             <div><strong>AC Charges:</strong> {formatCurrency(report.acCharges || 0)}</div>
@@ -162,6 +170,8 @@ export const PrintableConsolidatedShiftSheet: React.FC<PrintableConsolidatedShif
   const roomCash = roomOps.filter(r => r.payment === 'Cash').reduce((s, r) => s + r.amount, 0);
   const roomUpi = roomOps.filter(r => r.payment === 'UPI' || r.payment === 'Card').reduce((s, r) => s + r.amount, 0);
   const totalRoomRent = roomCash + roomUpi;
+  const roomRentIncludedInNormal = normalSale ? Math.min(totalRoomRent, normalRec?.roomRentTotal || 0) : 0;
+  const roomRentSeparateInflow = Math.max(0, roundCurrency(totalRoomRent - roomRentIncludedInNormal));
 
   const expenseOps = operations.filter(o => o.type === 'EXPENSE' && o.date === date && o.status === 'Approved');
   const wageOps = operations.filter(o => o.type === 'WAGE' && o.date === date && o.status === 'Approved');
@@ -174,7 +184,7 @@ export const PrintableConsolidatedShiftSheet: React.FC<PrintableConsolidatedShif
   const totalSalesUpi = normalUpi + acUpi;
   const totalSalesValue = normalValue + acValue;
   const totalCombinedReceived = normalTotalReceived + acTotalReceived;
-  const totalInflows = roundCurrency(totalSalesCash + totalSalesUpi + totalRoomRent + acCharges);
+  const totalInflows = roundCurrency(totalSalesCash + totalSalesUpi + roomRentSeparateInflow + acCharges);
   const netSurplus = roundCurrency(totalInflows - unabsorbedOutflows);
 
   return (
@@ -242,8 +252,12 @@ export const PrintableConsolidatedShiftSheet: React.FC<PrintableConsolidatedShif
           <div className="print-card">
             <span className="text-[10px] font-semibold">Cash Received</span>
             <div className="font-mono text-base font-black mt-0.5">{formatCurrency(normalCash)}</div>
-            {normalShopOutflowsCredited > 0 && (
-              <span className="text-[10px]">Net of {formatCurrency(normalShopOutflowsCredited)} exp/wages</span>
+            {(normalShopOutflowsCredited > 0 || (normalRec?.roomRentTotal || 0) > 0) && (
+              <span className="text-[10px]">
+                {(normalRec?.roomRentTotal || 0) > 0 ? `+${formatCurrency(normalRec?.roomRentTotal || 0)} room` : ''}
+                {(normalRec?.roomRentTotal || 0) > 0 && normalShopOutflowsCredited > 0 ? ' · ' : ''}
+                {normalShopOutflowsCredited > 0 ? `-${formatCurrency(normalShopOutflowsCredited)} exp/wages` : ''}
+              </span>
             )}
           </div>
           <div className="print-card">
@@ -271,6 +285,9 @@ export const PrintableConsolidatedShiftSheet: React.FC<PrintableConsolidatedShif
           <div className="print-card">
             <span className="text-[10px] font-semibold">Room Rent Total</span>
             <div className="font-mono text-base font-black mt-0.5">{formatCurrency(totalRoomRent)}</div>
+            {roomRentIncludedInNormal > 0 && (
+              <span className="text-[10px]">Included in Normal Cash+UPI</span>
+            )}
           </div>
           <div className="print-card">
             <span className="text-[10px] font-semibold">Expenses &amp; Wages</span>
@@ -311,6 +328,11 @@ export const PrintableConsolidatedShiftSheet: React.FC<PrintableConsolidatedShif
               <tr>
                 <td className="font-bold">
                   <div>Normal Counter</div>
+                  {(normalRec?.roomRentTotal || 0) > 0 && (
+                    <div className="text-[10px] font-normal">
+                      +Room Rent synced: +{formatCurrency(normalRec?.roomRentTotal || 0)}
+                    </div>
+                  )}
                   {normalShopOutflowsCredited > 0 && (
                     <div className="text-[10px] font-normal">
                       Exp &amp; Wages credited: -{formatCurrency(normalShopOutflowsCredited)}
@@ -321,7 +343,14 @@ export const PrintableConsolidatedShiftSheet: React.FC<PrintableConsolidatedShif
                 {!isNormalOnly && <td className="font-mono">—</td>}
                 <td className="font-mono">{formatCurrency(normalCash)}</td>
                 <td className="font-mono">{formatCurrency(normalUpi)}</td>
-                <td className="font-mono font-bold">{formatCurrency(normalTotalReceived)}</td>
+                <td className="font-mono font-bold">
+                  <div>{formatCurrency(normalTotalReceived)}</div>
+                  {normalRec && (normalRec.roomRentTotal > 0 || normalShopOutflowsCredited > 0) && (
+                    <div className="text-[10px] font-normal">
+                      Expected: {formatCurrency(normalRec.expectedDrawerTotal)}
+                    </div>
+                  )}
+                </td>
                 <td className="font-mono">
                   {Math.abs(normalDiff) > 0.009
                     ? `${normalDiff > 0 ? '+' : ''}${formatCurrency(normalDiff)}`

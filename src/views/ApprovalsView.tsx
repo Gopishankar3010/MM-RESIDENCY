@@ -1210,6 +1210,11 @@ export const ApprovalsView: React.FC<{ onNavigateToSales: () => void }> = ({ onN
                     <div className="font-mono tabular-nums text-base font-bold text-emerald-600">
                       {formatCurrency(inspectingSalesReport.totalSalesValue)}
                     </div>
+                    {inspectingSalesReport.counter === 'NORMAL' && viewRec.roomRentTotal > 0 && (
+                      <div className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5 font-mono">
+                        +Room Rent: +{formatCurrency(viewRec.roomRentTotal)}
+                      </div>
+                    )}
                     {viewRec.shopOutflowsCredited > 0 && (
                       <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
                         Less Exp/Wages: -{formatCurrency(viewRec.shopOutflowsCredited)}
@@ -1226,7 +1231,7 @@ export const ApprovalsView: React.FC<{ onNavigateToSales: () => void }> = ({ onN
                     <div className="font-mono tabular-nums text-base font-bold text-slate-900 dark:text-white">
                       {formatCurrency(inspectingSalesReport.cashAmount)} / {formatCurrency(inspectingSalesReport.upiAmount + (inspectingSalesReport.cardAmount || 0))}
                     </div>
-                    {viewRec.shopOutflowsCredited > 0 && (
+                    {(viewRec.shopOutflowsCredited > 0 || viewRec.roomRentTotal > 0) && (
                       <div className="text-[10px] text-slate-500 mt-0.5 font-mono">
                         Expected Drawer: {formatCurrency(viewRec.expectedDrawerTotal)}
                       </div>

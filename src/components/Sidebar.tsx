@@ -13,7 +13,8 @@ import {
   Truck,
   Package,
   Users,
-  ScrollText
+  ScrollText,
+  FileBarChart2
 } from 'lucide-react';
 
 interface SidebarProps {
@@ -41,6 +42,7 @@ export const Sidebar: React.FC<SidebarProps> = ({ currentTab, onSelectTab }) => 
     { id: 'rooms', label: 'Room Rent', icon: Home },
     { id: 'damage', label: 'Damage Stock', icon: AlertTriangle },
     { id: 'closing', label: 'Consolidated Report', icon: FileSpreadsheet },
+    { id: 'reports', label: 'Reports', icon: FileBarChart2 },
     { id: 'approvals', label: 'Approvals Queue', icon: CheckCircle2, badge: pendingCount },
     { id: 'purchases', label: 'Purchases (Godown)', icon: Truck },
     { id: 'products', label: 'Catalogue & Prices', icon: Package },

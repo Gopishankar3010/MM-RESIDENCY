@@ -9,6 +9,13 @@ export interface NormalCashOutflowBreakdown {
   combinedTotal: number;
 }
 
+export interface NormalRoomRentBreakdown {
+  roomCash: number;
+  roomUpi: number;
+  roomTotal: number;
+  roomCount: number;
+}
+
 /**
  * Approved Shop Expenses and Staff Wages totals for `date`.
  * Paid directly out of the Normal Counter cash drawer.
@@ -35,6 +42,40 @@ export const getNormalCashBreakdownForDate = (
 };
 
 /**
+ * Approved Room Rent collections for `date` from the Room Rent tab.
+ * Collected through the Normal Counter staff drawer (Cash / UPI / Card).
+ */
+export const getNormalRoomRentBreakdownForDate = (
+  operations: DailyOperation[],
+  date: string
+): NormalRoomRentBreakdown => {
+  if (!date) return { roomCash: 0, roomUpi: 0, roomTotal: 0, roomCount: 0 };
+  let roomCash = 0;
+  let roomUpi = 0;
+  let roomCount = 0;
+  operations.forEach(o => {
+    if (o.date !== date || o.status !== 'Approved' || o.type !== 'ROOM') return;
+    const amt = Number(o.amount) || 0;
+    roomCount += 1;
+    if (o.payment === 'Cash') roomCash += amt;
+    else roomUpi += amt;
+  });
+  const cleanCash = roundCurrency(roomCash);
+  const cleanUpi = roundCurrency(roomUpi);
+  return {
+    roomCash: cleanCash,
+    roomUpi: cleanUpi,
+    roomTotal: roundCurrency(cleanCash + cleanUpi),
+    roomCount,
+  };
+};
+
+export const getNormalRoomRentForDate = (
+  operations: DailyOperation[],
+  date: string
+): number => getNormalRoomRentBreakdownForDate(operations, date).roomTotal;
+
+/**
  * Total approved Shop Expenses & Staff Wages on `date`.
  * Staff pay these directly out of the Normal Counter cash drawer.
  */
@@ -45,24 +86,28 @@ export const getNormalCashOutflowsForDate = (
 
 /**
  * Portion of Shop Expenses & Wages on `date` credited against Normal Counter
- * liquor sales cash. If outflows exceed Normal liquor sales (or no sales exist),
- * any remainder stays unabsorbed for Consolidated Net Surplus calculation.
+ * inflows (liquor sales + synced room rent). Any remainder stays unabsorbed
+ * for Consolidated Net Surplus calculation.
  */
 export const getNormalExpenseCredit = (
   counter: CounterLocation,
   grossSalesValue: number,
   operations: DailyOperation[],
-  date: string
+  date: string,
+  roomRentTotal = 0
 ): number => {
   if (counter !== 'NORMAL') return 0;
   const totalOutflows = getNormalCashOutflowsForDate(operations, date);
-  const cleanSales = roundCurrency(grossSalesValue);
-  if (totalOutflows <= 0 || cleanSales <= 0) return 0;
-  return roundCurrency(Math.min(totalOutflows, cleanSales));
+  const cleanDrawerInflow = roundCurrency(Math.max(0, grossSalesValue) + Math.max(0, roomRentTotal));
+  if (totalOutflows <= 0 || cleanDrawerInflow <= 0) return 0;
+  return roundCurrency(Math.min(totalOutflows, cleanDrawerInflow));
 };
 
 export interface ShiftReconciliationSummary {
   grossSalesValue: number;
+  roomRentTotal: number;
+  roomRentCash: number;
+  roomRentUpi: number;
   acCharges: number;
   shopOutflowsTotal: number;
   shopOutflowsCredited: number;
@@ -83,6 +128,10 @@ export const computeShiftReconciliation = (params: {
   operations: DailyOperation[];
 }): ShiftReconciliationSummary => {
   const grossSalesValue = roundCurrency(params.grossSalesValue);
+  const roomRent =
+    params.counter === 'NORMAL'
+      ? getNormalRoomRentBreakdownForDate(params.operations, params.date)
+      : { roomCash: 0, roomUpi: 0, roomTotal: 0, roomCount: 0 };
   const acCharges = params.counter === 'AC' ? roundCurrency(params.acCharges || 0) : 0;
   const shopOutflowsTotal =
     params.counter === 'NORMAL' ? getNormalCashOutflowsForDate(params.operations, params.date) : 0;
@@ -90,9 +139,12 @@ export const computeShiftReconciliation = (params: {
     params.counter,
     grossSalesValue,
     params.operations,
-    params.date
+    params.date,
+    roomRent.roomTotal
   );
-  const expectedDrawerTotal = roundCurrency(grossSalesValue + acCharges - shopOutflowsCredited);
+  const expectedDrawerTotal = roundCurrency(
+    grossSalesValue + roomRent.roomTotal + acCharges - shopOutflowsCredited
+  );
   const componentSum = roundCurrency(
     (Number(params.cashAmount) || 0) +
       (Number(params.upiAmount) || 0) +
@@ -107,6 +159,9 @@ export const computeShiftReconciliation = (params: {
 
   return {
     grossSalesValue,
+    roomRentTotal: roomRent.roomTotal,
+    roomRentCash: roomRent.roomCash,
+    roomRentUpi: roomRent.roomUpi,
     acCharges,
     shopOutflowsTotal,
     shopOutflowsCredited,

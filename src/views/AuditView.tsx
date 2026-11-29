@@ -3,18 +3,38 @@ import { useStock } from '../context/StockContext';
 import { Product, AuditLogEntry, StockLedgerEntry } from '../types';
 import { 
   FileCheck, History, Search, RefreshCw, CheckCircle2, 
-  AlertTriangle, Filter, ArrowDownUp, ShieldCheck, DatabaseZap, Printer
+  AlertTriangle, Filter, ArrowDownUp, ShieldCheck, DatabaseZap, Printer, Download
 } from 'lucide-react';
 import { matchesSearchQuery } from '../data/initialData';
+import { exportFullWorkspaceJson } from '../utils/backupExport';
 
 export const AuditView: React.FC = () => {
-  const { auditLog, ledger, products, reconcileStock, syncLedger } = useStock();
+  const {
+    currentUser,
+    businessDate,
+    auditLog,
+    ledger,
+    products,
+    stockItems,
+    purchases,
+    requests,
+    transfers,
+    dailySales,
+    deletedDailySales,
+    operations,
+    suppliers,
+    dropdownOptions,
+    users,
+    reconcileStock,
+    syncLedger
+  } = useStock();
   const [activeTab, setActiveTab] = useState<'audit' | 'ledger'>('audit');
   const [searchTerm, setSearchTerm] = useState('');
   const [actionFilter, setActionFilter] = useState('ALL');
   const [locationFilter, setLocationFilter] = useState('ALL');
   const [reconcileResult, setReconcileResult] = useState<{ checked: number; issues: any[] } | null>(null);
   const [syncCount, setSyncCount] = useState<number | null>(null);
+  const [backupFileNotice, setBackupFileNotice] = useState<string | null>(null);
 
   // Filtered Audit Logs
   const filteredAudit = useMemo(() => {
@@ -70,6 +90,28 @@ export const AuditView: React.FC = () => {
     setTimeout(() => setSyncCount(null), 3000);
   };
 
+  const handleDownloadFullBackup = () => {
+    const filename = exportFullWorkspaceJson({
+      businessDate,
+      exportedBy: currentUser,
+      products,
+      stockItems,
+      purchases,
+      requests,
+      transfers,
+      dailySales,
+      deletedDailySales,
+      operations,
+      ledger,
+      auditLog,
+      suppliers,
+      dropdownOptions,
+      users,
+    });
+    setBackupFileNotice(filename);
+    setTimeout(() => setBackupFileNotice(null), 5000);
+  };
+
   return (
     <div className="print-surface space-y-6">
       <div className="print-header text-center">
@@ -98,8 +140,18 @@ export const AuditView: React.FC = () => {
 
         <div className="no-print flex flex-wrap items-center gap-2">
           <button
+            type="button"
+            onClick={handleDownloadFullBackup}
+            className="flex items-center gap-2 bg-emerald-600 hover:bg-emerald-700 text-white px-3.5 py-2.5 rounded-xl font-bold text-xs shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            title="Download full offline JSON archive of all inventory, sales, purchases, expenses, room rent, and ledger records"
+          >
+            <Download className="w-4 h-4" />
+            <span>Backup JSON</span>
+          </button>
+
+          <button
             onClick={() => window.print()}
-            className="flex items-center gap-2 bg-white hover:bg-stone-50 dark:bg-stone-800 dark:hover:bg-stone-700 border border-stone-200 dark:border-stone-700 text-stone-800 dark:text-stone-200 px-3.5 py-2.5 rounded-xl font-bold text-xs shadow-xs transition-colors cursor-pointer"
+            className="flex items-center gap-2 bg-white hover:bg-stone-50 dark:bg-stone-800 dark:hover:bg-stone-700 border border-stone-200 dark:border-stone-700 text-stone-800 dark:text-stone-200 px-3.5 py-2.5 rounded-xl font-bold text-xs shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Printer className="w-4 h-4" />
             <span>Print {activeTab === 'audit' ? 'Audit Log' : 'Ledger'}</span>
@@ -107,7 +159,7 @@ export const AuditView: React.FC = () => {
 
           <button
             onClick={handleSyncLedger}
-            className="flex items-center gap-2 bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 px-3.5 py-2.5 rounded-xl font-bold text-xs shadow-xs transition-colors cursor-pointer"
+            className="flex items-center gap-2 bg-stone-100 hover:bg-stone-200 dark:bg-stone-800 dark:hover:bg-stone-700 text-stone-800 dark:text-stone-200 px-3.5 py-2.5 rounded-xl font-bold text-xs shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
             title="Recalculate running balances"
           >
             <DatabaseZap className="w-4 h-4 text-amber-500" />
@@ -116,13 +168,20 @@ export const AuditView: React.FC = () => {
 
           <button
             onClick={handleRunReconcile}
-            className="flex items-center gap-2 bg-stone-900 hover:bg-black dark:bg-stone-100 dark:hover:bg-white text-white dark:text-stone-900 px-4 py-2.5 rounded-xl font-bold text-xs shadow-xs transition-colors cursor-pointer"
+            className="flex items-center gap-2 bg-stone-900 hover:bg-black dark:bg-stone-100 dark:hover:bg-white text-white dark:text-stone-900 px-4 py-2.5 rounded-xl font-bold text-xs shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <RefreshCw className="w-4 h-4" />
             <span>Run Integrity Check</span>
           </button>
         </div>
       </div>
+
+      {backupFileNotice && (
+        <div className="no-print bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/40 p-3.5 rounded-xl flex items-center gap-3 text-emerald-900 dark:text-emerald-200 text-xs font-semibold">
+          <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+          <span>Full JSON workspace backup downloaded: <strong className="font-mono">{backupFileNotice}</strong></span>
+        </div>
+      )}
 
       {syncCount !== null && (
         <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/40 p-3.5 rounded-xl flex items-center gap-3 text-amber-900 dark:text-amber-200 text-xs font-semibold">

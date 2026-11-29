@@ -19,6 +19,7 @@ import {
 import { CounterLocation, DailySalesReport } from '../types';
 import { getReportReconciliation, roundCurrency } from '../utils/reconciliation';
 import { AdminPasswordDeleteModal } from '../components/AdminPasswordDeleteModal';
+import { getLocalMonthStartISO, shiftIsoDate } from '../utils/dateUtils';
 import { PrintableDailySalesSheet } from '../components/DailySalesPrintSheet';
 
 export const ConsolidatedReportView: React.FC = () => {
@@ -143,6 +144,8 @@ export const ConsolidatedReportView: React.FC = () => {
   const roomCash = roomOps.filter(r => r.payment === 'Cash').reduce((s, r) => s + r.amount, 0);
   const roomUpi = roomOps.filter(r => r.payment === 'UPI' || r.payment === 'Card').reduce((s, r) => s + r.amount, 0);
   const totalRoomRent = roomCash + roomUpi;
+  const roomRentIncludedInNormal = normalSale ? Math.min(totalRoomRent, normalRec?.roomRentTotal || 0) : 0;
+  const roomRentSeparateInflow = Math.max(0, roundCurrency(totalRoomRent - roomRentIncludedInNormal));
 
   // Approved Expenses and Wages on selected date (paid from Normal Counter cash drawer)
   const expenseOps = operations.filter(o => o.type === 'EXPENSE' && o.date === selectedDate && o.status === 'Approved');
@@ -153,19 +156,15 @@ export const ConsolidatedReportView: React.FC = () => {
   const totalOutflows = roundCurrency(totalExpenses + totalWages);
   const unabsorbedOutflows = Math.max(0, roundCurrency(totalOutflows - normalShopOutflowsCredited));
 
-  // Net Collections: Normal Cash+UPI is already net of Normal-cash shop expenses/wages once submitted
-  const totalInflows = roundCurrency(totalSalesCash + totalSalesUpi + totalRoomRent + totalAcCharges);
+  // Net Collections: When Normal Daily Sales is submitted, its Cash+UPI already includes synced Room Rent & net expenses
+  const totalInflows = roundCurrency(totalSalesCash + totalSalesUpi + roomRentSeparateInflow + totalAcCharges);
   const netSurplus = roundCurrency(totalInflows - unabsorbedOutflows);
 
   // ==========================================
   // DATE-RANGE REPORTS & EXPORTS HUB STATE
   // ==========================================
   const [reportType, setReportType] = useState<'sales' | 'purchases' | 'consolidated'>('sales');
-  const [fromDate, setFromDate] = useState<string>(() => {
-    const d = new Date(businessDate);
-    d.setDate(d.getDate() - 6);
-    return d.toISOString().slice(0, 10);
-  });
+  const [fromDate, setFromDate] = useState<string>(() => shiftIsoDate(businessDate, -6));
   const [toDate, setToDate] = useState<string>(businessDate);
   const [hubCounterFilter, setHubCounterFilter] = useState<'ALL' | 'NORMAL' | 'AC'>(
     isAcUser ? 'AC' : isNormalUser ? 'NORMAL' : 'ALL'
@@ -173,29 +172,21 @@ export const ConsolidatedReportView: React.FC = () => {
 
   // Quick Date Range Presets
   const applyDatePreset = (preset: 'today' | 'yesterday' | 'week' | 'month' | 'last30') => {
-    const base = new Date(businessDate);
     if (preset === 'today') {
       setFromDate(businessDate);
       setToDate(businessDate);
     } else if (preset === 'yesterday') {
-      const y = new Date(base);
-      y.setDate(y.getDate() - 1);
-      const str = y.toISOString().slice(0, 10);
+      const str = shiftIsoDate(businessDate, -1);
       setFromDate(str);
       setToDate(str);
     } else if (preset === 'week') {
-      const w = new Date(base);
-      w.setDate(w.getDate() - 6);
-      setFromDate(w.toISOString().slice(0, 10));
+      setFromDate(shiftIsoDate(businessDate, -6));
       setToDate(businessDate);
     } else if (preset === 'month') {
-      const firstOfMonth = businessDate.slice(0, 7) + '-01';
-      setFromDate(firstOfMonth);
+      setFromDate(getLocalMonthStartISO(businessDate));
       setToDate(businessDate);
     } else if (preset === 'last30') {
-      const m = new Date(base);
-      m.setDate(m.getDate() - 29);
-      setFromDate(m.toISOString().slice(0, 10));
+      setFromDate(shiftIsoDate(businessDate, -29));
       setToDate(businessDate);
     }
   };
@@ -280,6 +271,7 @@ export const ConsolidatedReportView: React.FC = () => {
       const nCash = nSale?.cashAmount || 0;
       const nUpi = (nSale?.upiAmount || 0) + (nSale?.cardAmount || 0);
       const nTotal = nCash + nUpi;
+      const nRoomSynced = nRec ? nRec.roomRentTotal : 0;
       const nExpCredited = nRec ? nRec.shopOutflowsCredited : 0;
       const nDiff = nRec ? nRec.staffDifference : 0;
 
@@ -293,6 +285,8 @@ export const ConsolidatedReportView: React.FC = () => {
 
       const rOps = operations.filter(o => o.type === 'ROOM' && o.date === date && o.status === 'Approved');
       const rTotal = rOps.reduce((s, r) => s + r.amount, 0);
+      const roomIncludedInNormal = nSale ? Math.min(rTotal, nRoomSynced) : 0;
+      const rSeparate = Math.max(0, roundCurrency(rTotal - roomIncludedInNormal));
 
       const expOps = operations.filter(o => o.type === 'EXPENSE' && o.date === date && o.status === 'Approved');
       const expTotal = expOps.reduce((s, e) => s + e.amount, 0);
@@ -301,7 +295,7 @@ export const ConsolidatedReportView: React.FC = () => {
       const wTotal = wOps.reduce((s, w) => s + w.amount, 0);
 
       const barTotal = roundCurrency(nVal + aVal);
-      const totalIn = roundCurrency(nCash + nUpi + aCash + aUpi + aCharges + rTotal);
+      const totalIn = roundCurrency(nCash + nUpi + aCash + aUpi + aCharges + rSeparate);
       const totalOut = roundCurrency(expTotal + wTotal);
       const unabsorbedOut = Math.max(0, roundCurrency(totalOut - nExpCredited));
       const surplus = roundCurrency(totalIn - unabsorbedOut);
@@ -315,6 +309,7 @@ export const ConsolidatedReportView: React.FC = () => {
         normalCash: nCash,
         normalUpi: nUpi,
         normalTotal: nTotal,
+        normalRoomSynced: nRoomSynced,
         normalExpCredited: nExpCredited,
         normalDiff: nDiff,
         acValue: aVal,
@@ -456,6 +451,7 @@ export const ConsolidatedReportView: React.FC = () => {
           'Cashier',
           'Helper',
           'Liquor Sales Value (Rs)',
+          'Room Rent Synced (Rs)',
           'Shop Expenses & Wages Credited (Rs)',
           'Cash Received (Rs)',
           'UPI/Card Received (Rs)',
@@ -469,6 +465,7 @@ export const ConsolidatedReportView: React.FC = () => {
           d.nSale?.cashierName || '—',
           d.nSale?.helperName || '—',
           d.normalValue,
+          d.normalRoomSynced,
           d.normalExpCredited,
           d.normalCash,
           d.normalUpi,
@@ -686,9 +683,7 @@ export const ConsolidatedReportView: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  const d = new Date(businessDate);
-                  d.setDate(d.getDate() - 1);
-                  setSelectedDate(d.toISOString().slice(0, 10));
+                  setSelectedDate(shiftIsoDate(businessDate, -1));
                 }}
                 className={`rounded-lg px-2.5 py-1 text-xs font-bold transition-all cursor-pointer ${
                   selectedDate !== businessDate
@@ -905,8 +900,13 @@ export const ConsolidatedReportView: React.FC = () => {
                   {formatCurrency(normalCash)}
                 </div>
                 <span className="text-[10px] text-slate-400">
-                  {normalShopOutflowsCredited > 0
-                    ? `Net of ${formatCurrency(normalShopOutflowsCredited)} shop exp/wages`
+                  {(normalRec?.roomRentTotal || 0) > 0 || normalShopOutflowsCredited > 0
+                    ? [
+                        (normalRec?.roomRentTotal || 0) > 0 ? `+${formatCurrency(normalRec?.roomRentTotal || 0)} room` : '',
+                        normalShopOutflowsCredited > 0 ? `-${formatCurrency(normalShopOutflowsCredited)} exp/wages` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' · ')
                     : 'Drawer physical cash'}
                 </span>
               </div>
@@ -956,7 +956,9 @@ export const ConsolidatedReportView: React.FC = () => {
                 <div className="font-mono text-lg font-black text-emerald-600 dark:text-emerald-400 mt-1">
                   {formatCurrency(totalRoomRent)}
                 </div>
-                <span className="text-[10px] text-slate-400">{roomOps.length} rooms rented</span>
+                <span className="text-[10px] text-slate-400">
+                  {roomOps.length} rooms rented{roomRentIncludedInNormal > 0 ? ' · Included in Normal Cash+UPI' : ''}
+                </span>
               </div>
 
               <div className="print-card rounded-xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
@@ -977,8 +979,13 @@ export const ConsolidatedReportView: React.FC = () => {
                   {formatCurrency(netSurplus)}
                 </div>
                 <span className="text-[10px] text-amber-800 dark:text-amber-300">
-                  {normalShopOutflowsCredited > 0
-                    ? `Cash & UPI in hand (already net of ${formatCurrency(normalShopOutflowsCredited)} Normal exp/wages)`
+                  {roomRentIncludedInNormal > 0 || normalShopOutflowsCredited > 0
+                    ? `Cash & UPI in hand (${[
+                        roomRentIncludedInNormal > 0 ? `+${formatCurrency(roomRentIncludedInNormal)} room` : '',
+                        normalShopOutflowsCredited > 0 ? `-${formatCurrency(normalShopOutflowsCredited)} exp/wages` : '',
+                      ]
+                        .filter(Boolean)
+                        .join(' ')} via Normal)`
                     : 'All cash & UPI inflows minus outflows'}
                 </span>
               </div>
@@ -1028,6 +1035,11 @@ export const ConsolidatedReportView: React.FC = () => {
                     <tr>
                       <td className="py-3 px-4 font-bold text-slate-900 dark:text-white">
                         <div>Normal Counter</div>
+                        {(normalRec?.roomRentTotal || 0) > 0 && (
+                          <div className="text-[10px] font-normal text-emerald-700 dark:text-emerald-400">
+                            +Room Rent synced: +{formatCurrency(normalRec?.roomRentTotal || 0)}
+                          </div>
+                        )}
                         {normalShopOutflowsCredited > 0 && (
                           <div className="text-[10px] font-normal text-slate-500 dark:text-slate-400">
                             Exp &amp; Wages credited: -{formatCurrency(normalShopOutflowsCredited)}
@@ -1042,7 +1054,7 @@ export const ConsolidatedReportView: React.FC = () => {
                       <td className="py-3 px-4 font-mono">{formatCurrency(normalUpi)}</td>
                       <td className="py-3 px-4 font-mono font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50/20 dark:bg-emerald-950/10">
                         <div>{formatCurrency(normalTotalReceived)}</div>
-                        {normalShopOutflowsCredited > 0 && normalRec && (
+                        {(normalShopOutflowsCredited > 0 || (normalRec?.roomRentTotal || 0) > 0) && normalRec && (
                           <div className="text-[10px] font-normal text-slate-500 dark:text-slate-400">
                             Expected: {formatCurrency(normalRec.expectedDrawerTotal)}
                           </div>
@@ -1788,6 +1800,7 @@ export const ConsolidatedReportView: React.FC = () => {
                         ) : isNormalUser ? (
                           <>
                             <th className="py-2.5 px-3">Liquor Sales</th>
+                            <th className="py-2.5 px-3 text-emerald-700 dark:text-emerald-400">Room Rent</th>
                             <th className="py-2.5 px-3 text-slate-600 dark:text-slate-400">Exp &amp; Wages</th>
                             <th className="py-2.5 px-3">Cash</th>
                             <th className="py-2.5 px-3">UPI</th>
@@ -1845,6 +1858,9 @@ export const ConsolidatedReportView: React.FC = () => {
                           ) : isNormalUser ? (
                             <>
                               <td className="py-2.5 px-3 font-mono font-bold">{formatCurrency(d.normalValue)}</td>
+                              <td className="py-2.5 px-3 font-mono text-emerald-700 dark:text-emerald-400">
+                                {d.normalRoomSynced > 0 ? `+${formatCurrency(d.normalRoomSynced)}` : '—'}
+                              </td>
                               <td className="py-2.5 px-3 font-mono text-slate-600 dark:text-slate-300">
                                 {d.normalExpCredited > 0 ? `-${formatCurrency(d.normalExpCredited)}` : '—'}
                               </td>

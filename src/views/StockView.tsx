@@ -3,12 +3,10 @@ import { useStock } from '../context/StockContext';
 import { StockItem } from '../types';
 import { Search, Printer, X, Filter, Edit3, CheckCircle2, AlertCircle, RefreshCw, Calendar } from 'lucide-react';
 import { CATEGORY_ORDER, matchesSearchQuery, sortProductsCategoryWise } from '../data/initialData';
+import { getLocalTodayISO, shiftIsoDate } from '../utils/dateUtils';
 
 function addDaysISO(dateStr: string, days: number): string {
-  const parts = String(dateStr || '').split('-').map(Number);
-  if (parts.length !== 3 || parts.some(n => !Number.isFinite(n))) return dateStr;
-  const dt = new Date(Date.UTC(parts[0], parts[1] - 1, parts[2] + days));
-  return dt.toISOString().slice(0, 10);
+  return shiftIsoDate(dateStr, days);
 }
 
 export const StockView: React.FC = () => {
@@ -127,7 +125,7 @@ export const StockView: React.FC = () => {
       if (businessDate && nextDay <= businessDate) return nextDay;
       return nextDay;
     }
-    return businessDate || new Date().toISOString().slice(0, 10);
+    return businessDate || getLocalTodayISO();
   };
 
   const openEditModal = (item: StockItem) => {

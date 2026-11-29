@@ -472,7 +472,7 @@ function toDailySalesDoc(r: DailySalesReport, memberEmails: string[], existingCr
     cutoffSeq: anyNum(r.cutoffSeq, 0),
     submittedBy: nonEmptyStr(r.submittedBy, 80, 'staff'),
     submittedAtStr: nonEmptyStr(r.submittedAt, 40, '2026-01-01 00:00:00'),
-    lines: Array.isArray(r.lines) ? r.lines.slice(0, 300) : [],
+    lines: Array.isArray(r.lines) ? r.lines.slice(0, 500) : [],
     memberEmails,
     createdAt: existingCreatedAt || serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -1871,7 +1871,7 @@ export async function syncSlicesToFirestore(
               cashierName: sanitizeStr(r.cashierName, 100, ''),
               helperName: sanitizeStr(r.helperName, 100, ''),
               paymentDifference: anyNum(r.paymentDifference, 0),
-              lines: Array.isArray(r.lines) ? r.lines.slice(0, 300) : [],
+              lines: Array.isArray(r.lines) ? r.lines.slice(0, 500) : [],
               remark: sanitizeStr(r.remark, 300, ''),
               updatedAt: serverTimestamp(),
             };

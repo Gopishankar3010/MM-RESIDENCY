@@ -117,7 +117,14 @@ export const UsersView: React.FC = () => {
       setTimeout(() => setError(''), 3000);
       return;
     }
-    await toggleUserActive(user.userId, !user.active);
+    try {
+      setError('');
+      await toggleUserActive(user.userId, !user.active);
+      setSuccess(`${user.fullName} account ${user.active ? 'deactivated' : 'activated'} and saved.`);
+      setTimeout(() => setSuccess(''), 4000);
+    } catch (err: any) {
+      setError(err?.message || 'Failed to update user status.');
+    }
   };
 
   const handleQuickResetPassword = async (e: React.FormEvent) => {

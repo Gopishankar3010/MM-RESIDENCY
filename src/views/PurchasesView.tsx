@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { bottlesPerCase_, matchesSearchQuery, sortProductsCategoryWise } from '../data/initialData';
 import { AdminPasswordDeleteModal } from '../components/AdminPasswordDeleteModal';
+import { getLocalMonthStartISO, shiftIsoDate } from '../utils/dateUtils';
 
 interface PurchaseInputRow {
   productId: string;
@@ -281,39 +282,27 @@ export const PurchasesView: React.FC = () => {
   // ==========================================
   // DOWNLOAD PURCHASES PERIOD STATE & HELPERS
   // ==========================================
-  const [downloadFromDate, setDownloadFromDate] = useState<string>(() => {
-    const d = new Date(businessDate);
-    d.setDate(d.getDate() - 6);
-    return d.toISOString().slice(0, 10);
-  });
+  const [downloadFromDate, setDownloadFromDate] = useState<string>(() => shiftIsoDate(businessDate, -6));
   const [downloadToDate, setDownloadToDate] = useState<string>(businessDate);
   const [downloadSupplierFilter, setDownloadSupplierFilter] = useState<string>('ALL');
   const [downloadStatusFilter, setDownloadStatusFilter] = useState<'ALL' | 'Approved' | 'Pending'>('ALL');
 
   const applyDownloadDatePreset = (preset: 'today' | 'yesterday' | 'week' | 'month' | 'last30') => {
-    const base = new Date(businessDate);
     if (preset === 'today') {
       setDownloadFromDate(businessDate);
       setDownloadToDate(businessDate);
     } else if (preset === 'yesterday') {
-      const y = new Date(base);
-      y.setDate(y.getDate() - 1);
-      const str = y.toISOString().slice(0, 10);
+      const str = shiftIsoDate(businessDate, -1);
       setDownloadFromDate(str);
       setDownloadToDate(str);
     } else if (preset === 'week') {
-      const w = new Date(base);
-      w.setDate(w.getDate() - 6);
-      setDownloadFromDate(w.toISOString().slice(0, 10));
+      setDownloadFromDate(shiftIsoDate(businessDate, -6));
       setDownloadToDate(businessDate);
     } else if (preset === 'month') {
-      const firstOfMonth = businessDate.slice(0, 7) + '-01';
-      setDownloadFromDate(firstOfMonth);
+      setDownloadFromDate(getLocalMonthStartISO(businessDate));
       setDownloadToDate(businessDate);
     } else if (preset === 'last30') {
-      const m = new Date(base);
-      m.setDate(m.getDate() - 29);
-      setDownloadFromDate(m.toISOString().slice(0, 10));
+      setDownloadFromDate(shiftIsoDate(businessDate, -29));
       setDownloadToDate(businessDate);
     }
   };
@@ -1354,10 +1343,16 @@ export const PurchasesView: React.FC = () => {
               <button
                 disabled={!newSupplierName.trim()}
                 onClick={async () => {
-                  await addSupplier(newSupplierName.trim());
-                  setSupplier(newSupplierName.trim());
-                  setNewSupplierName('');
-                  setShowAddSupplierModal(false);
+                  try {
+                    const cleanName = newSupplierName.trim();
+                    await addSupplier(cleanName);
+                    setSupplier(cleanName);
+                    setNewSupplierName('');
+                    setShowAddSupplierModal(false);
+                    setStatusMsg({ type: 'ok', text: `Added supplier "${cleanName}" and saved.` });
+                  } catch (err: any) {
+                    setStatusMsg({ type: 'err', text: err?.message || 'Could not save supplier.' });
+                  }
                 }}
                 className="rounded-lg bg-emerald-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-40 cursor-pointer"
               >

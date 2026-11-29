@@ -297,7 +297,7 @@ service cloud.firestore {
         && (!('remark' in data) || (data.remark is string && data.remark.size() <= 300))
         && (!('editedBy' in data) || (data.editedBy is string && data.editedBy.size() <= 80))
         && (!('editedAtStr' in data) || (data.editedAtStr is string && data.editedAtStr.size() <= 40))
-        && isValidLinesList(data.lines, 300)
+        && isValidLinesList(data.lines, 500)
         && isValidMemberEmails(data.memberEmails)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -329,7 +329,7 @@ service cloud.firestore {
         && (!('remark' in data) || (data.remark is string && data.remark.size() <= 300))
         && (!('editedBy' in data) || (data.editedBy is string && data.editedBy.size() <= 80))
         && (!('editedAtStr' in data) || (data.editedAtStr is string && data.editedAtStr.size() <= 40))
-        && isValidLinesList(data.lines, 300)
+        && isValidLinesList(data.lines, 500)
         && data.deletedBy is string && data.deletedBy.size() >= 1 && data.deletedBy.size() <= 80
         && data.deletedAtStr is string && data.deletedAtStr.size() >= 1 && data.deletedAtStr.size() <= 40
         && (!('deleteReason' in data) || (data.deleteReason is string && data.deleteReason.size() <= 300))
