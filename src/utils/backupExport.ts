@@ -96,3 +96,157 @@ export function exportFullWorkspaceJson(input: WorkspaceBackupInput): string {
 
   return filename;
 }
+
+export interface BackupSummaryCounts {
+  products: number;
+  stockItems: number;
+  purchases: number;
+  requests: number;
+  transfers: number;
+  dailySales: number;
+  deletedDailySales: number;
+  operations: number;
+  ledger: number;
+  auditLog: number;
+  suppliers: number;
+  dropdownOptions: number;
+  users: number;
+}
+
+export interface ParsedWorkspaceBackup {
+  schemaVersion: string;
+  appName: string;
+  exportedAt: string;
+  exportedAtLocal: string;
+  businessDate: string;
+  exportedBy: {
+    username: string;
+    fullName: string;
+    role: string;
+  };
+  counts: BackupSummaryCounts;
+  data: {
+    products: Product[];
+    stockItems: StockItem[];
+    purchases: PurchaseBatch[];
+    requests: StockRequestItem[];
+    transfers: StockTransfer[];
+    dailySales: DailySalesReport[];
+    deletedDailySales: DeletedDailySalesReport[];
+    operations: DailyOperation[];
+    ledger: StockLedgerEntry[];
+    auditLog: AuditLogEntry[];
+    suppliers: string[];
+    dropdownOptions: DropdownOption[];
+    users: (Omit<User, 'password'> & { password?: string })[];
+  };
+}
+
+const ARRAY_COLLECTIONS = [
+  'products',
+  'stockItems',
+  'purchases',
+  'requests',
+  'transfers',
+  'dailySales',
+  'deletedDailySales',
+  'operations',
+  'ledger',
+  'auditLog',
+  'suppliers',
+  'dropdownOptions',
+  'users',
+] as const;
+
+export function parseAndValidateWorkspaceBackup(rawJson: string): ParsedWorkspaceBackup {
+  let parsed: any;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    throw new Error('This file is not valid JSON. Please choose an unmodified backup file downloaded from MM Residency.');
+  }
+
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new Error('Invalid backup format: expected a JSON workspace archive object.');
+  }
+
+  if (!parsed.data || typeof parsed.data !== 'object' || Array.isArray(parsed.data)) {
+    throw new Error('Invalid backup format: missing the "data" collection section.');
+  }
+
+  const rawData = parsed.data;
+  for (const key of ARRAY_COLLECTIONS) {
+    if (key in rawData && !Array.isArray(rawData[key])) {
+      throw new Error(`Invalid backup format: "${key}" must be a list of records.`);
+    }
+  }
+
+  const products: Product[] = Array.isArray(rawData.products) ? rawData.products : [];
+  const stockItems: StockItem[] = Array.isArray(rawData.stockItems) ? rawData.stockItems : [];
+  const purchases: PurchaseBatch[] = Array.isArray(rawData.purchases) ? rawData.purchases : [];
+  const requests: StockRequestItem[] = Array.isArray(rawData.requests) ? rawData.requests : [];
+  const transfers: StockTransfer[] = Array.isArray(rawData.transfers) ? rawData.transfers : [];
+  const dailySales: DailySalesReport[] = Array.isArray(rawData.dailySales) ? rawData.dailySales : [];
+  const deletedDailySales: DeletedDailySalesReport[] = Array.isArray(rawData.deletedDailySales) ? rawData.deletedDailySales : [];
+  const operations: DailyOperation[] = Array.isArray(rawData.operations) ? rawData.operations : [];
+  const ledger: StockLedgerEntry[] = Array.isArray(rawData.ledger) ? rawData.ledger : [];
+  const auditLog: AuditLogEntry[] = Array.isArray(rawData.auditLog) ? rawData.auditLog : [];
+  const suppliers: string[] = Array.isArray(rawData.suppliers) ? rawData.suppliers : [];
+  const dropdownOptions: DropdownOption[] = Array.isArray(rawData.dropdownOptions) ? rawData.dropdownOptions : [];
+  const users: (Omit<User, 'password'> & { password?: string })[] = Array.isArray(rawData.users) ? rawData.users : [];
+
+  if (products.length === 0) {
+    throw new Error('Backup contains 0 products. Refusing to restore an empty catalog.');
+  }
+  if (!products.every(p => p && typeof p === 'object' && typeof p.productId === 'string' && typeof p.name === 'string')) {
+    throw new Error('Backup product entries are malformed (missing productId or name).');
+  }
+  if (!stockItems.every(s => s && typeof s === 'object' && typeof s.productId === 'string')) {
+    throw new Error('Backup stock entries are malformed (missing productId).');
+  }
+
+  return {
+    schemaVersion: String(parsed.schemaVersion || '1.0'),
+    appName: String(parsed.appName || 'MM Residency — Bar & Stock Management'),
+    exportedAt: String(parsed.exportedAt || ''),
+    exportedAtLocal: String(parsed.exportedAtLocal || parsed.exportedAt || 'Unknown date'),
+    businessDate: typeof parsed.businessDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(parsed.businessDate)
+      ? parsed.businessDate
+      : '',
+    exportedBy: {
+      username: String(parsed.exportedBy?.username || 'unknown'),
+      fullName: String(parsed.exportedBy?.fullName || parsed.exportedBy?.username || 'Unknown'),
+      role: String(parsed.exportedBy?.role || 'ADMIN'),
+    },
+    counts: {
+      products: products.length,
+      stockItems: stockItems.length,
+      purchases: purchases.length,
+      requests: requests.length,
+      transfers: transfers.length,
+      dailySales: dailySales.length,
+      deletedDailySales: deletedDailySales.length,
+      operations: operations.length,
+      ledger: ledger.length,
+      auditLog: auditLog.length,
+      suppliers: suppliers.length,
+      dropdownOptions: dropdownOptions.length,
+      users: users.length,
+    },
+    data: {
+      products,
+      stockItems,
+      purchases,
+      requests,
+      transfers,
+      dailySales,
+      deletedDailySales,
+      operations,
+      ledger,
+      auditLog,
+      suppliers,
+      dropdownOptions,
+      users,
+    },
+  };
+}

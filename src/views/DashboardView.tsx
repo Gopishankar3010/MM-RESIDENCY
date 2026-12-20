@@ -17,6 +17,7 @@ import {
   IndianRupee
 } from 'lucide-react';
 import { AdminProductInsightsCard } from '../components/AdminProductInsightsCard';
+import { OwnerTrendsCard } from '../components/OwnerTrendsCard';
 
 export const DashboardView: React.FC<{ onNavigate: (tab: string) => void }> = ({ onNavigate }) => {
   const {
@@ -73,9 +74,33 @@ export const DashboardView: React.FC<{ onNavigate: (tab: string) => void }> = ({
 
   const fastMoving = Array.from(itemSoldMap.values())
     .sort((a, b) => b.sold - a.sold)
-    .slice(0, 5);
+    .slice(0, 6);
 
   const maxSold = Math.max(1, ...(fastMoving.map(m => m.sold)));
+
+  const slowMoving = stockItems
+    .map(item => {
+      const onHand = item.godown + item.normal + item.ac;
+      const soldEntry = itemSoldMap.get(item.productId);
+      const sold = soldEntry?.sold || 0;
+      const stockValue = onHand * item.price;
+      return {
+        productId: item.productId,
+        name: item.name,
+        sizeML: item.sizeML,
+        category: item.category,
+        sold,
+        onHand,
+        stockValue,
+      };
+    })
+    .filter(item => item.onHand > 0)
+    .sort((a, b) => a.sold - b.sold || b.stockValue - a.stockValue)
+    .slice(0, 6);
+
+  const maxStockValue = Math.max(1, ...(slowMoving.map(m => m.stockValue)));
+
+  const [productPerfTab, setProductPerfTab] = useState<'best' | 'slow'>('best');
 
   // Counter sales split in all approved reports
   const normalSalesTotal = allApproved.filter(r => r.counter === 'NORMAL').reduce((acc, r) => acc + r.totalSalesValue, 0);
@@ -295,6 +320,15 @@ export const DashboardView: React.FC<{ onNavigate: (tab: string) => void }> = ({
         </div>
       )}
 
+      {/* Owner Daily Revenue, Expenses & Net Surplus Trends */}
+      {isAdmin && (
+        <OwnerTrendsCard
+          businessDate={businessDate}
+          dailySales={dailySales}
+          operations={operations}
+        />
+      )}
+
       {/* Row 2: Stock Distribution Schematic & Counter Performance */}
       <div className="print-grid grid grid-cols-1 gap-6 lg:grid-cols-2">
         {/* Stock Distribution */}
@@ -481,43 +515,111 @@ export const DashboardView: React.FC<{ onNavigate: (tab: string) => void }> = ({
           />
         )}
 
-        {/* Fast-Moving Items */}
+        {/* Product Performance: Best Sellers & Slow Moving */}
         <div className="print-card rounded-xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-          <div className="flex items-center justify-between mb-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 mb-4">
             <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">Fast-Moving Stock</h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">Top volume units sold in approved daily reports</p>
+              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
+                {productPerfTab === 'best' ? 'Best-Selling Stock' : 'Slow-Moving Stock'}
+              </h3>
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                {productPerfTab === 'best'
+                  ? 'Top volume units sold in approved daily reports'
+                  : 'Stocked items with lowest sales & tied-up MRP worth'}
+              </p>
+            </div>
+            <div className="no-print inline-flex self-start rounded-lg bg-slate-100 p-0.5 dark:bg-slate-800">
+              <button
+                type="button"
+                onClick={() => setProductPerfTab('best')}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                  productPerfTab === 'best'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                Best Sellers
+              </button>
+              <button
+                type="button"
+                onClick={() => setProductPerfTab('slow')}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-bold transition-all cursor-pointer whitespace-nowrap shrink-0 ${
+                  productPerfTab === 'slow'
+                    ? 'bg-white text-slate-900 shadow-xs dark:bg-slate-700 dark:text-white'
+                    : 'text-slate-600 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-200'
+                }`}
+              >
+                Slow Moving
+              </button>
             </div>
           </div>
 
-          {fastMoving.length > 0 ? (
+          {productPerfTab === 'best' ? (
+            fastMoving.length > 0 ? (
+              <div className="divide-y divide-slate-100 dark:divide-slate-800">
+                {fastMoving.map((item, index) => (
+                  <div key={item.name} className="py-2.5 flex items-center justify-between gap-3">
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-100 font-mono text-xs font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                        {index + 1}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-xs font-bold text-slate-900 truncate dark:text-white">{item.name}</div>
+                        <div className="mt-1 h-1.5 w-32 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
+                          <div
+                            className="h-full rounded-full bg-amber-500"
+                            style={{ width: `${(item.sold / maxSold) * 100}%` }}
+                          />
+                        </div>
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className="font-mono tabular-nums text-xs font-bold text-slate-900 dark:text-white">{item.sold} bottles</div>
+                      <div className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">{formatCurrency(item.value)}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <div className="rounded-lg border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
+                Submit and approve daily sales reports to see best-selling product rankings.
+              </div>
+            )
+          ) : slowMoving.length > 0 ? (
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
-              {fastMoving.map((item, index) => (
-                <div key={item.name} className="py-2.5 flex items-center justify-between gap-3">
+              {slowMoving.map((item, index) => (
+                <div key={item.productId} className="py-2.5 flex items-center justify-between gap-3">
                   <div className="flex items-center gap-3 min-w-0">
-                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-slate-100 font-mono text-xs font-bold text-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                    <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-rose-50 font-mono text-xs font-bold text-rose-700 dark:bg-rose-950/60 dark:text-rose-300">
                       {index + 1}
                     </span>
                     <div className="min-w-0">
-                      <div className="text-xs font-bold text-slate-900 truncate dark:text-white">{item.name}</div>
+                      <div className="text-xs font-bold text-slate-900 truncate dark:text-white">
+                        {item.name} <span className="font-normal text-slate-400">· {item.sizeML}ml</span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                        {item.sold} sold · {item.onHand} in stock
+                      </div>
                       <div className="mt-1 h-1.5 w-32 rounded-full bg-slate-100 dark:bg-slate-800 overflow-hidden">
                         <div
-                          className="h-full rounded-full bg-amber-500"
-                          style={{ width: `${(item.sold / maxSold) * 100}%` }}
+                          className="h-full rounded-full bg-rose-500"
+                          style={{ width: `${(item.stockValue / maxStockValue) * 100}%` }}
                         />
                       </div>
                     </div>
                   </div>
                   <div className="text-right shrink-0">
-                    <div className="font-mono tabular-nums text-xs font-bold text-slate-900 dark:text-white">{item.sold} bottles</div>
-                    <div className="font-mono tabular-nums text-[11px] text-slate-500 dark:text-slate-400">{formatCurrency(item.value)}</div>
+                    <div className="font-mono tabular-nums text-xs font-bold text-rose-700 dark:text-rose-400">
+                      {formatCurrency(item.stockValue)}
+                    </div>
+                    <div className="text-[10px] text-slate-400">tied-up MRP</div>
                   </div>
                 </div>
               ))}
             </div>
           ) : (
             <div className="rounded-lg border border-dashed border-slate-200 p-6 text-center text-xs text-slate-500 dark:border-slate-800 dark:text-slate-400">
-              Submit and approve daily sales reports to see fast-moving product rankings.
+              No stocked items found to evaluate slow-moving inventory.
             </div>
           )}
         </div>

@@ -565,7 +565,7 @@ service cloud.firestore {
         && hasUpdateTimestamps(incoming())
         && (
           (existing().status == 'Pending' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewedAtStr', 'remark', 'updatedAt'])) ||
-          incoming().diff(existing()).affectedKeys().hasOnly(['date', 'billDate', 'supplier', 'invoiceNo', 'lines', 'totalQty', 'netTotal', 'remark', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['date', 'billDate', 'supplier', 'invoiceNo', 'lines', 'totalQty', 'grossTotal', 'sedTotal', 'discountTotal', 'tcsTotal', 'netTotal', 'remark', 'updatedAt']) ||
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['memberEmails', 'updatedAt']))
         );
       allow delete: if isValidId(batchId) && isVerified();

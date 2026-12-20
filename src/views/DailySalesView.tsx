@@ -1614,8 +1614,113 @@ export const DailySalesView: React.FC = () => {
                 </div>
               </div>
 
-              {/* Grid of Lines */}
-              <div className="print-card rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden dark:border-slate-800 dark:bg-slate-900">
+              {/* Grid of Lines: Compact Phone Cards (< md) */}
+              <div className="md:hidden no-print space-y-3">
+                {groupedFilteredLines.length === 0 ? (
+                  <div className="rounded-xl border border-slate-200 bg-white p-6 text-center text-xs text-slate-500 dark:border-slate-800 dark:bg-slate-900 dark:text-slate-400">
+                    {availableLineCalculations.length === 0
+                      ? 'No products with available stock (> 0) at this counter for the selected shift date.'
+                      : 'No available products match your current search/filter.'}
+                  </div>
+                ) : (
+                  groupedFilteredLines.map(group => (
+                    <div key={group.category} className="space-y-2">
+                      <div className="flex items-center justify-between px-1">
+                        <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-700 dark:text-amber-400">
+                          {group.category}
+                        </span>
+                        <span className="text-[11px] font-mono tabular-nums font-semibold text-slate-500 dark:text-slate-400">
+                          {group.items.length} {group.items.length === 1 ? 'item' : 'items'}
+                        </span>
+                      </div>
+                      <div className="space-y-2">
+                        {group.items.map(l => {
+                          const totalIn = (l.godownIn || 0) + (l.transferIn || 0);
+                          const totalOut = (l.transferOut || 0) + (l.damageOut || 0);
+                          return (
+                            <div
+                              key={l.productId}
+                              className={`rounded-xl border p-3.5 transition-colors ${
+                                l.isInvalid
+                                  ? 'border-red-400 bg-red-50/70 dark:border-red-700 dark:bg-red-950/30'
+                                  : l.sold > 0
+                                  ? 'border-amber-300 bg-amber-50/40 dark:border-amber-700/70 dark:bg-amber-950/20'
+                                  : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'
+                              }`}
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="text-sm font-bold text-slate-900 dark:text-white leading-snug">
+                                    {l.name}
+                                  </div>
+                                  <div className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                                    {l.sizeML}ml · {l.casePack}/case · MRP {formatCurrency(l.price)}
+                                  </div>
+                                </div>
+                                <div className="text-right shrink-0">
+                                  <div className="font-mono tabular-nums text-xs font-black text-blue-700 dark:text-blue-400">
+                                    {l.sold} sold
+                                  </div>
+                                  <div className="font-mono tabular-nums text-xs font-bold text-slate-900 dark:text-white">
+                                    {l.sold > 0 ? formatCurrency(l.value) : '—'}
+                                  </div>
+                                </div>
+                              </div>
+
+                              <div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-mono tabular-nums text-slate-600 dark:text-slate-400">
+                                <span>Open <strong className="text-slate-900 dark:text-slate-200">{l.opening}</strong></span>
+                                <span className="text-slate-300 dark:text-slate-700">·</span>
+                                <span className="text-emerald-700 dark:text-emerald-400">+{totalIn} In</span>
+                                {totalOut > 0 && (
+                                  <>
+                                    <span className="text-slate-300 dark:text-slate-700">·</span>
+                                    <span className="text-red-600 dark:text-red-400">-{totalOut} Out</span>
+                                  </>
+                                )}
+                                <span className="text-slate-300 dark:text-slate-700">·</span>
+                                <span>Avail <strong className="text-slate-900 dark:text-white">{l.available}</strong></span>
+                              </div>
+
+                              <div className="mt-3 flex items-center gap-2">
+                                <label className="sr-only">Closing count for {l.name}</label>
+                                <input
+                                  type="number"
+                                  inputMode="numeric"
+                                  min="0"
+                                  max={l.available}
+                                  value={l.enteredClosing}
+                                  placeholder={`Closing (${l.available})`}
+                                  onChange={e => {
+                                    const val = e.target.value;
+                                    setClosingInputs(prev => ({ ...prev, [l.productId]: val }));
+                                  }}
+                                  className={`h-11 flex-1 min-w-0 rounded-lg border px-3 font-mono tabular-nums text-sm font-bold outline-none ${
+                                    l.isInvalid
+                                      ? 'border-red-500 bg-white text-red-900 dark:bg-red-950 dark:text-red-200'
+                                      : 'border-slate-300 bg-slate-50 text-slate-900 focus:border-amber-500 focus:bg-white dark:border-slate-700 dark:bg-slate-800 dark:text-white'
+                                  }`}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setClosingInputs(prev => ({ ...prev, [l.productId]: String(l.available) }))
+                                  }
+                                  className="h-11 rounded-lg border border-slate-300 bg-slate-100 px-3 text-xs font-bold text-slate-700 active:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 whitespace-nowrap shrink-0 cursor-pointer"
+                                >
+                                  0 Sold
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+
+              {/* Grid of Lines: Desktop Table & Print */}
+              <div className="hidden md:block print:block print-card rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden dark:border-slate-800 dark:bg-slate-900">
                 <div
                   className={`print-table-wrap overflow-x-auto ${
                     isFullscreen ? 'min-h-[420px] max-h-[calc(100vh-215px)]' : 'max-h-[500px]'

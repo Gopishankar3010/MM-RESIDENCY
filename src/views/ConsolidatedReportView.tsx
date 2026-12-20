@@ -14,13 +14,16 @@ import {
   Trash2,
   Eye,
   X,
-  AlertTriangle
+  AlertTriangle,
+  Share2
 } from 'lucide-react';
 import { CounterLocation, DailySalesReport } from '../types';
 import { getReportReconciliation, roundCurrency } from '../utils/reconciliation';
 import { AdminPasswordDeleteModal } from '../components/AdminPasswordDeleteModal';
 import { getLocalMonthStartISO, shiftIsoDate } from '../utils/dateUtils';
 import { PrintableDailySalesSheet } from '../components/DailySalesPrintSheet';
+import { ShareConsolidatedModal } from '../components/ShareConsolidatedModal';
+import { ShareableConsolidatedReport } from '../utils/consolidatedReportShare';
 
 export const ConsolidatedReportView: React.FC = () => {
   const { currentUser, businessDate, dailySales, operations, purchases, adminDeleteDailySales } = useStock();
@@ -48,6 +51,7 @@ export const ConsolidatedReportView: React.FC = () => {
   const [actionStatus, setActionStatus] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
   const [printInspectingOnly, setPrintInspectingOnly] = useState(false);
   const inspectPrintTimerRef = useRef<number | null>(null);
+  const [shareConsolPayload, setShareConsolPayload] = useState<ShareableConsolidatedReport | null>(null);
 
   useEffect(() => {
     const resetInspectPrint = () => {
@@ -610,9 +614,81 @@ export const ConsolidatedReportView: React.FC = () => {
             </button>
           </div>
 
+          {activeViewTab === 'daily' && (
+            <button
+              type="button"
+              onClick={() => {
+                const scope: 'ALL' | 'NORMAL' | 'AC' = isAcUser
+                  ? 'AC'
+                  : isNormalUser
+                  ? 'NORMAL'
+                  : adminCounterFilter;
+                const title =
+                  scope === 'AC'
+                    ? 'AC Counter Daily Financial Report'
+                    : scope === 'NORMAL'
+                    ? 'Normal Counter Daily Financial Report'
+                    : 'Consolidated Daily Financial Statement';
+                const istGenerated = new Date().toLocaleString('en-IN', {
+                  timeZone: 'Asia/Kolkata',
+                  day: '2-digit',
+                  month: 'short',
+                  year: 'numeric',
+                  hour: '2-digit',
+                  minute: '2-digit',
+                });
+                setShareConsolPayload({
+                  scope,
+                  title,
+                  date: selectedDate,
+                  generatedAt: `${istGenerated} IST`,
+                  normalStatus: normalSale?.status || 'No Report',
+                  normalCashier: normalSale?.cashierName || '—',
+                  normalHelper: normalSale?.helperName || '—',
+                  normalSalesValue: normalValue,
+                  normalCash,
+                  normalUpi,
+                  normalTotalReceived,
+                  normalRoomSynced: roomRentIncludedInNormal,
+                  normalExpCredited: normalShopOutflowsCredited,
+                  normalDiff,
+                  acStatus: acSale?.status || 'No Report',
+                  acCashier: acSale?.cashierName || '—',
+                  acHelper: acSale?.helperName || '—',
+                  acSalesValue: acValue,
+                  acCharges,
+                  acCash,
+                  acUpi,
+                  acTotalReceived,
+                  acDiff,
+                  roomCount: roomOps.length,
+                  roomCash,
+                  roomUpi,
+                  totalRoomRent,
+                  roomRentSeparateInflow,
+                  expenses: expenseOps.map(o => ({ name: o.name, amount: o.amount })),
+                  wages: wageOps.map(o => ({ name: o.name, amount: o.amount })),
+                  totalExpenses,
+                  totalWages,
+                  totalOutflows,
+                  unabsorbedOutflows,
+                  totalSalesValue,
+                  totalSalesCash,
+                  totalSalesUpi,
+                  totalInflows,
+                  netSurplus,
+                });
+              }}
+              className="flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-emerald-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+            >
+              <Share2 className="h-4 w-4" />
+              <span>Share / Export</span>
+            </button>
+          )}
+
           <button
             onClick={handlePrint}
-            className="flex items-center gap-2 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-slate-800 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer"
+            className="flex items-center gap-2 rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-slate-800 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 transition-colors cursor-pointer whitespace-nowrap shrink-0"
           >
             <Printer className="h-4 w-4" />
             <span>Print</span>
@@ -2040,6 +2116,11 @@ export const ConsolidatedReportView: React.FC = () => {
       {printInspectingOnly && inspectingReport && (
         <PrintableDailySalesSheet report={inspectingReport} operations={operations} />
       )}
+
+      <ShareConsolidatedModal
+        report={shareConsolPayload}
+        onClose={() => setShareConsolPayload(null)}
+      />
     </div>
   );
 };

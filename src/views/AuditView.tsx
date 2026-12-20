@@ -3,10 +3,11 @@ import { useStock } from '../context/StockContext';
 import { Product, AuditLogEntry, StockLedgerEntry } from '../types';
 import { 
   FileCheck, History, Search, RefreshCw, CheckCircle2, 
-  AlertTriangle, Filter, ArrowDownUp, ShieldCheck, DatabaseZap, Printer, Download
+  AlertTriangle, Filter, ArrowDownUp, ShieldCheck, DatabaseZap, Printer, Download, Upload
 } from 'lucide-react';
 import { matchesSearchQuery } from '../data/initialData';
 import { exportFullWorkspaceJson } from '../utils/backupExport';
+import { BackupRestoreModal } from '../components/BackupRestoreModal';
 
 export const AuditView: React.FC = () => {
   const {
@@ -35,6 +36,9 @@ export const AuditView: React.FC = () => {
   const [reconcileResult, setReconcileResult] = useState<{ checked: number; issues: any[] } | null>(null);
   const [syncCount, setSyncCount] = useState<number | null>(null);
   const [backupFileNotice, setBackupFileNotice] = useState<string | null>(null);
+  const [restoreOpen, setRestoreOpen] = useState(false);
+  const [restoreNotice, setRestoreNotice] = useState<string | null>(null);
+  const isAdmin = currentUser?.role === 'ADMIN';
 
   // Filtered Audit Logs
   const filteredAudit = useMemo(() => {
@@ -149,6 +153,18 @@ export const AuditView: React.FC = () => {
             <span>Backup JSON</span>
           </button>
 
+          {isAdmin && (
+            <button
+              type="button"
+              onClick={() => setRestoreOpen(true)}
+              className="flex items-center gap-2 bg-amber-500 hover:bg-amber-400 text-slate-950 px-3.5 py-2.5 rounded-xl font-bold text-xs shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              title="Preview and restore workspace data from a previously exported JSON backup"
+            >
+              <Upload className="w-4 h-4" />
+              <span>Restore JSON</span>
+            </button>
+          )}
+
           <button
             onClick={() => window.print()}
             className="flex items-center gap-2 bg-white hover:bg-stone-50 dark:bg-stone-800 dark:hover:bg-stone-700 border border-stone-200 dark:border-stone-700 text-stone-800 dark:text-stone-200 px-3.5 py-2.5 rounded-xl font-bold text-xs shadow-xs transition-colors cursor-pointer whitespace-nowrap shrink-0"
@@ -180,6 +196,13 @@ export const AuditView: React.FC = () => {
         <div className="no-print bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-900/40 p-3.5 rounded-xl flex items-center gap-3 text-emerald-900 dark:text-emerald-200 text-xs font-semibold">
           <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
           <span>Full JSON workspace backup downloaded: <strong className="font-mono">{backupFileNotice}</strong></span>
+        </div>
+      )}
+
+      {restoreNotice && (
+        <div className="no-print bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/40 p-3.5 rounded-xl flex items-center gap-3 text-amber-900 dark:text-amber-200 text-xs font-semibold">
+          <CheckCircle2 className="w-4 h-4 text-amber-600 shrink-0" />
+          <span>{restoreNotice}</span>
         </div>
       )}
 
@@ -412,6 +435,17 @@ export const AuditView: React.FC = () => {
             </table>
           </div>
         </div>
+      )}
+
+      {isAdmin && (
+        <BackupRestoreModal
+          isOpen={restoreOpen}
+          onClose={() => setRestoreOpen(false)}
+          onRestored={(summary) => {
+            setRestoreNotice(summary);
+            setTimeout(() => setRestoreNotice(null), 7000);
+          }}
+        />
       )}
     </div>
   );

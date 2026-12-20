@@ -33,6 +33,7 @@ import {
 } from '../utils/firestoreSync';
 import { computeShiftReconciliation, getReportReconciliation } from '../utils/reconciliation';
 import { getLocalNowTimestamp, getLocalTodayISO } from '../utils/dateUtils';
+import type { ParsedWorkspaceBackup } from '../utils/backupExport';
 
 export interface VerificationDetails {
   email: string;
@@ -217,6 +218,10 @@ interface StockContextType {
   reconcileStock: () => { checked: number; issues: any[] };
   syncLedger: () => Promise<number>;
   resetToSampleData: () => Promise<void>;
+  restoreWorkspaceFromBackup: (
+    backupData: ParsedWorkspaceBackup['data'],
+    meta?: { exportedAt?: string; businessDate?: string; fileName?: string }
+  ) => Promise<void>;
 }
 
 const STORAGE_KEY = 'mm_residency_stock_v2_store';
@@ -2244,7 +2249,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       if (line) {
         foundLine = { ...line };
         targetBatch = batch;
-        const gross = updates.qty * updates.rate;
+        const gross = Math.round(updates.qty * updates.rate * 100) / 100;
         const taxable = Math.max(0, gross + updates.sedAmt - updates.discountAmt);
         const tcs = Math.round(taxable * (updates.tcsPct / 100) * 100) / 100;
         const net = Math.round((taxable + tcs) * 100) / 100;
@@ -2264,6 +2269,18 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
             : l
         );
 
+        const nextGrossTotal = Math.round(updatedLines.reduce((s, l) => s + (Number(l.grossAmount) || 0), 0) * 100) / 100;
+        const nextSedTotal = Math.round(updatedLines.reduce((s, l) => s + (Number(l.sedAmt) || 0), 0) * 100) / 100;
+        const nextDiscountTotal = Math.round(updatedLines.reduce((s, l) => s + (Number(l.discountAmt) || 0), 0) * 100) / 100;
+        const nextTcsTotal =
+          Math.round(
+            updatedLines.reduce((s, l) => {
+              const lineTaxable = Math.max(0, (Number(l.grossAmount) || 0) + (Number(l.sedAmt) || 0) - (Number(l.discountAmt) || 0));
+              return s + Math.round(lineTaxable * ((Number(l.tcsPct) || 0) / 100) * 100) / 100;
+            }, 0) * 100
+          ) / 100;
+        const nextNetTotal = Math.round(updatedLines.reduce((s, l) => s + (Number(l.netAmount) || 0), 0));
+
         return {
           ...batch,
           date: updates.date,
@@ -2272,7 +2289,11 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
           invoiceNo: updates.invoiceNo,
           lines: updatedLines,
           totalQty: updatedLines.reduce((s, l) => s + l.qty, 0),
-          netTotal: Math.round(updatedLines.reduce((s, l) => s + l.netAmount, 0)),
+          grossTotal: nextGrossTotal,
+          sedTotal: nextSedTotal,
+          discountTotal: nextDiscountTotal,
+          tcsTotal: nextTcsTotal,
+          netTotal: nextNetTotal,
           reviewedAt: batch.reviewedAt || now,
           remark: `${batch.remark ? batch.remark + ' | ' : ''}Admin correction: ${updates.reason}`
         };
@@ -4294,6 +4315,82 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     );
   };
 
+  const restoreWorkspaceFromBackup = async (
+    backupData: ParsedWorkspaceBackup['data'],
+    meta?: { exportedAt?: string; businessDate?: string; fileName?: string }
+  ) => {
+    if (currentUser?.role !== 'ADMIN') {
+      throw new Error('Admin permission required to restore a backup.');
+    }
+
+    const curUsers = latestRef.current.users || [];
+    const byId = new Map(curUsers.map(u => [u.userId, u]));
+    const byUsername = new Map(curUsers.map(u => [u.username.toLowerCase(), u]));
+
+    const restoredUsers: User[] =
+      backupData.users.length > 0
+        ? backupData.users.map(u => {
+            const existing = byId.get(u.userId) || byUsername.get((u.username || '').toLowerCase());
+            if (existing?.password) {
+              return { ...u, password: existing.password };
+            }
+            if (typeof u.password === 'string' && u.password.length > 0) {
+              return { ...u, password: u.password };
+            }
+            const tempPw = `Reset@${Math.random().toString(36).slice(2, 8)}`;
+            return { ...u, password: tempPw, mustChange: true };
+          })
+        : curUsers;
+
+    const restoredStock: Record<string, { godown: number; normal: number; ac: number }> = {};
+    backupData.products.forEach(p => {
+      restoredStock[p.productId] = { godown: 0, normal: 0, ac: 0 };
+    });
+    backupData.stockItems.forEach(item => {
+      if (item && typeof item.productId === 'string') {
+        restoredStock[item.productId] = {
+          godown: Math.max(0, Number(item.godown) || 0),
+          normal: Math.max(0, Number(item.normal) || 0),
+          ac: Math.max(0, Number(item.ac) || 0),
+        };
+      }
+    });
+
+    if (meta?.businessDate && /^\d{4}-\d{2}-\d{2}$/.test(meta.businessDate)) {
+      localStorage.setItem('mm_business_date', meta.businessDate);
+      setBusinessDateState(meta.businessDate);
+    }
+
+    const restoredDetails = `Restored ${backupData.products.length} products, ${backupData.dailySales.length} sales, ${backupData.purchases.length} purchases, ${backupData.operations.length} ops from ${meta?.fileName || 'JSON backup'}${meta?.exportedAt ? ` (exported ${meta.exportedAt})` : ''}`;
+    const auditEntry = buildAuditEntry('BACKUP_RESTORED', 'WORKSPACE', restoredDetails);
+
+    commitLocalState(
+      {
+        users: restoredUsers,
+        products: backupData.products,
+        stock: restoredStock,
+        deletedProductIds: [],
+        suppliers: backupData.suppliers.length > 0 ? backupData.suppliers : latestRef.current.suppliers,
+        dropdownOptions: backupData.dropdownOptions.length > 0 ? backupData.dropdownOptions : latestRef.current.dropdownOptions,
+        purchases: backupData.purchases,
+        requests: backupData.requests,
+        transfers: backupData.transfers,
+        dailySales: backupData.dailySales,
+        deletedDailySales: backupData.deletedDailySales,
+        operations: backupData.operations,
+        ledger: backupData.ledger,
+        auditLog: backupData.auditLog,
+      },
+      [auditEntry]
+    );
+
+    await syncToServer(
+      ['users', 'products', 'stock', 'deletedProductIds', 'suppliers', 'dropdownOptions', 'purchases', 'requests', 'transfers', 'dailySales', 'deletedDailySales', 'operations', 'ledger', 'auditLog'],
+      undefined,
+      true
+    );
+  };
+
   const activeCloudEmail = (verifiedEmailRef.current || firebaseUser?.email || '').trim().toLowerCase();
   const isCloudAdmin = Boolean(
     activeCloudEmail &&
@@ -4416,6 +4513,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         reconcileStock,
         syncLedger,
         resetToSampleData,
+        restoreWorkspaceFromBackup,
 
         firebaseUser,
         isFirebaseAuthReady,
