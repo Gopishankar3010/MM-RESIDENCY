@@ -38,6 +38,12 @@ import {
   PrintableDailySalesSheet,
   PrintableConsolidatedShiftSheet
 } from '../components/DailySalesPrintSheet';
+import { ShareReportModal } from '../components/ShareReportModal';
+import {
+  ShareableSalesReport,
+  buildShareableFromDraft,
+  buildShareableFromReport
+} from '../utils/salesReportShare';
 import { getLocalTodayISO } from '../utils/dateUtils';
 
 interface DailySalesDraft {
@@ -324,9 +330,8 @@ export const DailySalesView: React.FC = () => {
   const [histSearch, setHistSearch] = useState('');
   const [histError, setHistError] = useState<string | null>(null);
 
-  // Share text modal
-  const [shareText, setShareText] = useState<string | null>(null);
-  const [copiedShare, setCopiedShare] = useState(false);
+  // Share preview modal (table / PNG / PDF / WhatsApp text)
+  const [sharePayload, setSharePayload] = useState<ShareableSalesReport | null>(null);
 
   // Admin filters
   const [adminCounterFilter, setAdminCounterFilter] = useState('');
@@ -686,13 +691,13 @@ export const DailySalesView: React.FC = () => {
   useEffect(() => {
     if (!isFullscreen) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !showSubmitPreview && !shareText && !viewingReport) {
+      if (e.key === 'Escape' && !showSubmitPreview && !sharePayload && !viewingReport) {
         setIsFullscreen(false);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isFullscreen, showSubmitPreview, shareText, viewingReport]);
+  }, [isFullscreen, showSubmitPreview, sharePayload, viewingReport]);
 
   // Validate and Open Preview
   const handleOpenSubmitPreview = () => {
@@ -769,38 +774,6 @@ export const DailySalesView: React.FC = () => {
     }
   };
 
-  // Build WhatsApp / Clipboard Text
-  const generateReportSummaryText = (report: DailySalesReport) => {
-    const soldLines = report.lines.filter(l => l.sold > 0);
-    const rec = getReportReconciliation(report, operations);
-    let txt = `*MM Residency – Daily Sales Report*\n`;
-    txt += `Counter: ${report.counter === 'NORMAL' ? 'Normal Counter' : 'AC Counter'} | Date: ${report.date}\n`;
-    txt += `Report ID: ${report.reportId} | Status: ${report.status}\n\n`;
-    txt += `*ITEMS SOLD:*\n`;
-    soldLines.forEach(l => {
-      txt += `• ${l.name} × ${l.sold} = ${formatCurrency(l.value)}\n`;
-    });
-    txt += `\n*TOTALS:*\n`;
-    txt += `Bottles Sold: ${report.totalSoldQty}\n`;
-    txt += `Calculated Sales: ${formatCurrency(report.totalSalesValue)}\n`;
-    if (report.counter === 'NORMAL' && rec.roomRentTotal > 0) {
-      txt += `Plus Synced Room Rent: +${formatCurrency(rec.roomRentTotal)} (Cash ${formatCurrency(rec.roomRentCash)} | UPI/Card ${formatCurrency(rec.roomRentUpi)})\n`;
-    }
-    if (rec.shopOutflowsCredited > 0) {
-      txt += `Less Shop Expenses & Wages (Normal Cash): -${formatCurrency(rec.shopOutflowsCredited)}\n`;
-    }
-    if (rec.roomRentTotal > 0 || rec.shopOutflowsCredited > 0) {
-      txt += `Expected Drawer Total: ${formatCurrency(rec.expectedDrawerTotal)}\n`;
-    }
-    txt += `Cash Received: ${formatCurrency(report.cashAmount)}\n`;
-    txt += `UPI/Card Received: ${formatCurrency(report.upiAmount + report.cardAmount)}\n`;
-    txt += `Total Received: ${formatCurrency(report.recordedAmount)}\n`;
-    if (Math.abs(rec.staffDifference) > 0.009) {
-      txt += `Staff Difference: ${rec.staffDifference > 0 ? '+' : ''}${formatCurrency(rec.staffDifference)} (${report.paymentExplanation || 'N/A'})\n`;
-    }
-    txt += `Cashier: ${report.cashierName} | Helper: ${report.helperName}\n`;
-    return txt;
-  };
 
   // Keep inspected report reactive to live edits
   const activeViewingReport = useMemo(() => {
@@ -2031,10 +2004,22 @@ export const DailySalesView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => {
-                      const roomLine = counter === 'NORMAL' && dayRoomRentBreakdown.roomTotal > 0 ? `\nRoom Rent (Synced): +${formatCurrency(dayRoomRentBreakdown.roomTotal)}` : '';
-                      const expLine = counter === 'NORMAL' && dayExpenseBreakdown.combinedTotal > 0 ? `\nExpenses & Wages: -${formatCurrency(dayExpenseBreakdown.combinedTotal)}` : '';
-                      const txt = `*MM Residency - Draft Report*\nDate: ${reportDate}\nSold Bottles: ${formCalculatedSoldBottles}\nCalculated Value: ${formatCurrency(formCalculatedTotalValue)}${roomLine}${expLine}\nExpected Drawer: ${formatCurrency(expectedTotal)}\nPayment: ${formatCurrency(totalPaymentReceived)}`;
-                      setShareText(txt);
+                      setSharePayload(
+                        buildShareableFromDraft({
+                          counter,
+                          date: reportDate,
+                          lines: lineCalculations,
+                          totalSoldQty: formCalculatedSoldBottles,
+                          totalSalesValue: formCalculatedTotalValue,
+                          cashAmount: parsedCash,
+                          upiAmount: parsedUpi,
+                          acCharges: parsedAcCharges,
+                          cashierName,
+                          helperName,
+                          paymentExplanation,
+                          operations
+                        })
+                      );
                     }}
                     className="flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
@@ -2734,8 +2719,7 @@ export const DailySalesView: React.FC = () => {
                     <button
                       type="button"
                       onClick={() => {
-                        setCopiedShare(false);
-                        setShareText(generateReportSummaryText(activeViewingReport));
+                        setSharePayload(buildShareableFromReport(activeViewingReport, operations));
                       }}
                       className="flex items-center gap-1.5 rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 cursor-pointer whitespace-nowrap shrink-0"
                     >
@@ -3200,57 +3184,8 @@ export const DailySalesView: React.FC = () => {
         </div>
       )}
 
-      {/* SHARE MODAL */}
-      {shareText && (
-        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-lg rounded-2xl bg-white p-5 shadow-2xl dark:bg-slate-900 space-y-4">
-            <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-              Share Report Summary
-            </h3>
-            <textarea
-              readOnly
-              rows={12}
-              value={shareText}
-              className="w-full font-mono text-xs rounded-xl border p-3 bg-slate-50 dark:bg-slate-800 dark:border-slate-700 dark:text-slate-200"
-            />
-            <div className="flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={async () => {
-                  try {
-                    await navigator.clipboard.writeText(shareText);
-                    setCopiedShare(true);
-                  } catch {
-                    setCopiedShare(false);
-                  }
-                }}
-                className="flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold dark:border-slate-700 cursor-pointer"
-              >
-                <Copy className="h-3.5 w-3.5" />
-                <span>{copiedShare ? 'Copied!' : 'Copy'}</span>
-              </button>
-              <a
-                href={`https://wa.me/?text=${encodeURIComponent(shareText)}`}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700"
-              >
-                Open WhatsApp
-              </a>
-              <button
-                type="button"
-                onClick={() => {
-                  setShareText(null);
-                  setCopiedShare(false);
-                }}
-                className="rounded-lg border px-3 py-1.5 text-xs font-semibold dark:border-slate-700 cursor-pointer"
-              >
-                Close
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      {/* SHARE PREVIEW MODAL (Table, PNG, PDF & WhatsApp Text) */}
+      <ShareReportModal report={sharePayload} onClose={() => setSharePayload(null)} />
     </div>
   );
 };

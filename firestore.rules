@@ -669,6 +669,17 @@ service cloud.firestore {
         && hasUpdateTimestamps(incoming())
         && (
           (existing().status == 'Pending' && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reviewedBy', 'reviewedAtStr', 'reviewRemark', 'updatedAt'])) ||
+          (
+            incoming().type == existing().type
+            && incoming().date == existing().date
+            && incoming().createdBy == existing().createdBy
+            && incoming().createdAtStr == existing().createdAtStr
+            && incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'amount', 'payment', 'roomNo', 'qty', 'reason',
+              'reviewedBy', 'reviewedAtStr', 'reviewRemark', 'updatedAt'
+            ])
+          ) ||
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['memberEmails', 'updatedAt']))
         );
       allow delete: if isValidId(operationId) && isVerified();

@@ -1933,14 +1933,32 @@ export async function syncSlicesToFirestore(
         if (!known.has(o.operationId)) {
           await setDoc(doc(db, 'operations', o.operationId), toOperationDoc(o, memberEmails));
           known.add(o.operationId);
-        } else if (prev && prev.status === 'Pending' && o.status !== 'Pending') {
-          await updateDoc(doc(db, 'operations', o.operationId), {
-            status: o.status,
-            reviewedBy: sanitizeStr(o.reviewedBy, 80, ''),
-            reviewedAtStr: sanitizeStr(o.reviewedAt, 40, ''),
-            reviewRemark: sanitizeStr(o.reviewRemark, 300, ''),
-            updatedAt: serverTimestamp(),
-          });
+        } else if (!prev || JSON.stringify(prev) !== JSON.stringify(o)) {
+          if (prev && prev.status === 'Pending' && o.status !== 'Pending') {
+            await updateDoc(doc(db, 'operations', o.operationId), {
+              status: o.status,
+              reviewedBy: sanitizeStr(o.reviewedBy, 80, ''),
+              reviewedAtStr: sanitizeStr(o.reviewedAt, 40, ''),
+              reviewRemark: sanitizeStr(o.reviewRemark, 300, ''),
+              updatedAt: serverTimestamp(),
+            });
+          } else {
+            const patch: Record<string, any> = {
+              name: nonEmptyStr(o.name, 160, 'Entry'),
+              amount: anyNum(o.amount, 0),
+              updatedAt: serverTimestamp(),
+            };
+            if (o.payment === 'Cash' || o.payment === 'UPI' || o.payment === 'Card') {
+              patch.payment = o.payment;
+            }
+            if (o.roomNo !== undefined) patch.roomNo = anyNum(o.roomNo, 0);
+            if (o.qty !== undefined) patch.qty = anyNum(o.qty, 0);
+            if (o.reason !== undefined) patch.reason = sanitizeStr(o.reason, 240);
+            if (o.reviewedBy !== undefined) patch.reviewedBy = sanitizeStr(o.reviewedBy, 80);
+            if (o.reviewedAt !== undefined) patch.reviewedAtStr = sanitizeStr(o.reviewedAt, 40);
+            if (o.reviewRemark !== undefined) patch.reviewRemark = sanitizeStr(o.reviewRemark, 300);
+            await updateDoc(doc(db, 'operations', o.operationId), patch);
+          }
         }
       } catch (err) {
         handleFirestoreError(err, known.has(o.operationId) ? OperationType.UPDATE : OperationType.CREATE, path);

@@ -193,6 +193,17 @@ interface StockContextType {
     items: { name: string; amount: number; note?: string }[];
   }) => Promise<{ count: number; total: number }>;
   deleteDailyOperation: (operationId: string) => Promise<void>;
+  updateDailyOperation: (
+    operationId: string,
+    updates: {
+      name?: string;
+      amount?: number;
+      payment?: 'Cash' | 'UPI' | 'Card';
+      roomNo?: number;
+      qty?: number;
+      note?: string;
+    }
+  ) => Promise<void>;
   reviewDailyOperation: (id: string, decision: 'APPROVE' | 'REJECT', remark?: string) => Promise<void>;
 
   // Administration
@@ -3867,6 +3878,142 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     await syncToServer(dirtySlices, { operations: [operationId] });
   };
 
+  const updateDailyOperation = async (
+    operationId: string,
+    updates: {
+      name?: string;
+      amount?: number;
+      payment?: 'Cash' | 'UPI' | 'Card';
+      roomNo?: number;
+      qty?: number;
+      note?: string;
+    }
+  ) => {
+    if (!currentUser) throw new Error('Not logged in');
+    const curOps = latestRef.current.operations;
+    const op = curOps.find(o => o.operationId === operationId);
+    if (!op) throw new Error('Entry not found.');
+
+    const todayIso = getLocalTodayISO();
+    if (currentUser.role !== 'ADMIN') {
+      if (op.date !== todayIso) {
+        throw new Error('Only Admin can edit past-date entries.');
+      }
+      if (op.type === 'DAMAGE' && op.location && currentUser.counter && op.location !== currentUser.counter) {
+        throw new Error(`Counter staff can only edit ${currentUser.counter} damage entries.`);
+      }
+    }
+
+    const now = getNowTimestamp();
+    const dirtySlices = ['operations', 'auditLog'];
+    let updatedOp: DailyOperation = { ...op };
+    let auditDetail = '';
+
+    if (op.type === 'EXPENSE' || op.type === 'WAGE') {
+      const nextName = (updates.name ?? op.name).trim();
+      const nextAmount = Number(updates.amount ?? op.amount);
+      const nextReason = updates.note !== undefined ? updates.note.trim() : (op.reason || '');
+      if (!nextName) throw new Error(op.type === 'EXPENSE' ? 'Select an expense category.' : 'Select an employee name.');
+      if (!Number.isFinite(nextAmount) || nextAmount <= 0) throw new Error('Enter a valid positive amount.');
+
+      updatedOp = {
+        ...op,
+        name: nextName,
+        amount: Math.round(nextAmount * 100) / 100,
+        reason: nextReason,
+        reviewedBy: currentUser.username,
+        reviewedAt: now
+      };
+      auditDetail = `${op.type} | ${op.date} | ${op.name} (₹${op.amount}) -> ${updatedOp.name} (₹${updatedOp.amount})`;
+    } else if (op.type === 'ROOM') {
+      const nextRoom = Number(updates.roomNo ?? op.roomNo);
+      const nextAmount = Number(updates.amount ?? op.amount);
+      const nextPayment = (updates.payment ?? op.payment ?? 'Cash') as 'Cash' | 'UPI' | 'Card';
+      if (!Number.isInteger(nextRoom) || nextRoom < 1 || nextRoom > 9) {
+        throw new Error('Room number must be between 1 and 9.');
+      }
+      if (!Number.isFinite(nextAmount) || nextAmount <= 0) {
+        throw new Error('Enter a valid rent amount.');
+      }
+      if (!['Cash', 'UPI', 'Card'].includes(nextPayment)) {
+        throw new Error('Select a valid payment method.');
+      }
+      const conflict = curOps.find(
+        o => o.type === 'ROOM' && o.date === op.date && o.operationId !== operationId && o.roomNo === nextRoom
+      );
+      if (conflict) {
+        throw new Error(`Room ${nextRoom} already has a rent entry for ${op.date}.`);
+      }
+      const strippedGuest = op.name.replace(/^Room\s+\d+\s*(?:-\s*)?/i, '').trim();
+      const nextGuest = updates.note !== undefined ? updates.note.trim() : strippedGuest;
+      const nextName = nextGuest ? `Room ${nextRoom} - ${nextGuest}` : `Room ${nextRoom}`;
+
+      updatedOp = {
+        ...op,
+        roomNo: nextRoom,
+        amount: Math.round(nextAmount * 100) / 100,
+        payment: nextPayment,
+        name: nextName,
+        reason: nextGuest || nextName,
+        reviewedBy: currentUser.username,
+        reviewedAt: now
+      };
+      auditDetail = `ROOM | ${op.date} | Room ${op.roomNo} (₹${op.amount}, ${op.payment}) -> Room ${nextRoom} (₹${updatedOp.amount}, ${nextPayment})`;
+    } else if (op.type === 'DAMAGE') {
+      if (!op.productId) throw new Error('Damage entry is missing product reference.');
+      const oldQty = Number(op.qty) || 0;
+      const nextQty = Number(updates.qty ?? oldQty);
+      const nextReason = (updates.note ?? updates.name ?? op.name).trim();
+      if (!Number.isInteger(nextQty) || nextQty <= 0) {
+        throw new Error('Damaged quantity must be a positive whole number.');
+      }
+      if (!nextReason) {
+        throw new Error('Enter a damage reason.');
+      }
+
+      const loc = op.location || 'GODOWN';
+      const locKey = loc.toLowerCase() as 'godown' | 'normal' | 'ac';
+      const currentAvail = latestRef.current.stock[op.productId]?.[locKey] || 0;
+      const deltaDiff = oldQty - nextQty;
+      if (currentAvail + deltaDiff < 0) {
+        throw new Error(
+          `Damaged quantity (${nextQty}) exceeds maximum adjustable stock at ${loc} (${currentAvail + oldQty} btls).`
+        );
+      }
+
+      if (op.status === 'Approved' && deltaDiff !== 0) {
+        if (applyMovements([{ loc, productId: op.productId, delta: deltaDiff }], 'ADJUSTMENT', operationId, op.date)) {
+          dirtySlices.push('stock', 'ledger');
+        }
+      }
+
+      updatedOp = {
+        ...op,
+        qty: nextQty,
+        name: nextReason,
+        reason: nextReason,
+        reviewedBy: currentUser.username,
+        reviewedAt: now
+      };
+      auditDetail = `DAMAGE | ${op.date} | ${op.productName || op.productId} (${loc}) | ${oldQty} -> ${nextQty} btls | ${nextReason}`;
+    }
+
+    const nextOperations = curOps.map(o => (o.operationId === operationId ? updatedOp : o));
+    const snapshotUpdates: Partial<WorkspaceSnapshot> = { operations: nextOperations };
+
+    if (op.type === 'EXPENSE' || op.type === 'WAGE' || op.type === 'ROOM') {
+      const synced = resyncNormalSalesForDates([op.date], nextOperations, latestRef.current.dailySales);
+      if (synced.changed) {
+        snapshotUpdates.dailySales = synced.nextSales;
+        dirtySlices.push('dailySales');
+      }
+    }
+
+    const auditEntry = buildAuditEntry('DAILY_OPERATION_EDITED', operationId, auditDetail);
+    commitLocalState(snapshotUpdates, [auditEntry]);
+    await syncToServer(dirtySlices);
+  };
+
   const reviewDailyOperation = async (id: string, decision: 'APPROVE' | 'REJECT', remark?: string) => {
     if (currentUser?.role !== 'ADMIN') throw new Error('Admin permission required.');
     const op = latestRef.current.operations.find(o => o.operationId === id);
@@ -4256,6 +4403,7 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         saveDailyOperation,
         saveDailyOperationsBatch,
         deleteDailyOperation,
+        updateDailyOperation,
         reviewDailyOperation,
 
         addSupplier,

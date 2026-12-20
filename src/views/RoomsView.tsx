@@ -1,15 +1,69 @@
 import React, { useState } from 'react';
 import { useStock } from '../context/StockContext';
-import { Home, Check, CreditCard, Banknote, Smartphone, Printer } from 'lucide-react';
+import { Home, Check, CreditCard, Banknote, Smartphone, Printer, Pencil, X } from 'lucide-react';
+import { DailyOperation } from '../types';
+import { getLocalTodayISO } from '../utils/dateUtils';
 
 export const RoomsView: React.FC = () => {
-  const { businessDate, operations, saveDailyOperation } = useStock();
+  const { currentUser, businessDate, operations, saveDailyOperation, updateDailyOperation } = useStock();
+  const isAdmin = currentUser?.role === 'ADMIN';
+  const todayIso = getLocalTodayISO();
+  const canEditOp = (op: DailyOperation) => isAdmin || op.date === todayIso;
 
   const [roomNo, setRoomNo] = useState('1');
   const [amount, setAmount] = useState('');
   const [payment, setPayment] = useState<'Cash' | 'UPI' | 'Card'>('Cash');
   const [guestName, setGuestName] = useState('');
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const [editRoomTarget, setEditRoomTarget] = useState<DailyOperation | null>(null);
+  const [editRoomNo, setEditRoomNo] = useState('1');
+  const [editAmount, setEditAmount] = useState('');
+  const [editPayment, setEditPayment] = useState<'Cash' | 'UPI' | 'Card'>('Cash');
+  const [editGuestName, setEditGuestName] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+
+  const openEditRoomModal = (op: DailyOperation) => {
+    const strippedGuest = op.name.replace(/^Room\s+\d+\s*(?:-\s*)?/i, '').trim();
+    setEditRoomTarget(op);
+    setEditRoomNo(String(op.roomNo || 1));
+    setEditAmount(String(op.amount));
+    setEditPayment((op.payment as 'Cash' | 'UPI' | 'Card') || 'Cash');
+    setEditGuestName(strippedGuest);
+    setEditError(null);
+  };
+
+  const handleSaveRoomEdit = async () => {
+    if (!editRoomTarget) return;
+    try {
+      setEditError(null);
+      const parsedRoom = Number(editRoomNo);
+      const parsedAmt = Number(editAmount);
+      if (!Number.isInteger(parsedRoom) || parsedRoom < 1 || parsedRoom > 9) {
+        throw new Error('Room number must be between 1 and 9.');
+      }
+      if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+        throw new Error('Enter a valid positive rent amount.');
+      }
+      setIsSavingEdit(true);
+      await updateDailyOperation(editRoomTarget.operationId, {
+        roomNo: parsedRoom,
+        amount: parsedAmt,
+        payment: editPayment,
+        note: editGuestName.trim()
+      });
+      setEditRoomTarget(null);
+      setStatusMsg({
+        type: 'ok',
+        text: `Updated Room ${parsedRoom} rent to ${formatCurrency(parsedAmt)} (${editPayment}).`
+      });
+    } catch (err: any) {
+      setEditError(err?.message || 'Failed to update room rent.');
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
 
   const formatCurrency = (val: number) => '₹' + Number(val || 0).toLocaleString('en-IN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 
@@ -238,6 +292,7 @@ export const RoomsView: React.FC = () => {
                   <th className="py-3 px-4">Guest Reference</th>
                   <th className="py-3 px-4">Recorded By</th>
                   <th className="py-3 px-4">Status</th>
+                  <th className="no-print py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -263,11 +318,26 @@ export const RoomsView: React.FC = () => {
                           {r.status}
                         </span>
                       </td>
+                      <td className="no-print py-3 px-4 text-right">
+                        {canEditOp(r) ? (
+                          <button
+                            type="button"
+                            title={`Edit Room ${r.roomNo} collection`}
+                            aria-label={`Edit Room ${r.roomNo} collection`}
+                            onClick={() => openEditRoomModal(r)}
+                            className="inline-flex items-center justify-center rounded-md p-1.5 text-amber-600 hover:bg-amber-50 hover:text-amber-700 dark:text-amber-400 dark:hover:bg-amber-950/40 transition-colors cursor-pointer"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">—</span>
+                        )}
+                      </td>
                     </tr>
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={6} className="py-8 text-center text-xs text-slate-400">
+                    <td colSpan={7} className="py-8 text-center text-xs text-slate-400">
                       No rooms rented yet for {businessDate}.
                     </td>
                   </tr>
@@ -277,6 +347,126 @@ export const RoomsView: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* POPUP MODAL: Edit Room Rent Entry */}
+      {editRoomTarget && (
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900 space-y-4">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3 dark:border-slate-800">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  Edit Room Rent Receipt
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Date: {editRoomTarget.date} · Normal Counter Daily Sales difference updates automatically
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingEdit}
+                onClick={() => setEditRoomTarget(null)}
+                aria-label="Close modal"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {editError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs font-semibold text-red-700 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-300">
+                {editError}
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    Room Number *
+                  </label>
+                  <select
+                    value={editRoomNo}
+                    onChange={e => setEditRoomNo(e.target.value)}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs font-bold text-slate-800 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  >
+                    {Array.from({ length: 9 }, (_, i) => i + 1).map(r => {
+                      const takenByOther = roomEntries.some(
+                        e => e.operationId !== editRoomTarget.operationId && e.roomNo === r
+                      );
+                      return (
+                        <option key={r} value={r} disabled={takenByOther}>
+                          Room {r} {takenByOther ? '(Booked)' : ''}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                    Payment Method *
+                  </label>
+                  <select
+                    value={editPayment}
+                    onChange={e => setEditPayment(e.target.value as 'Cash' | 'UPI' | 'Card')}
+                    className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs font-semibold text-slate-800 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                  >
+                    <option value="Cash">Cash Collection</option>
+                    <option value="UPI">UPI / GPay / PhonePe</option>
+                    <option value="Card">Debit / Credit Card</option>
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                  Rent Amount (₹) *
+                </label>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={editAmount}
+                  onChange={e => setEditAmount(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 font-mono text-xs font-bold text-slate-800 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                  Guest Name / Memo (Optional)
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. Mr. Vignesh"
+                  value={editGuestName}
+                  onChange={e => setEditGuestName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs text-slate-800 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                disabled={isSavingEdit}
+                onClick={() => setEditRoomTarget(null)}
+                className="rounded-lg border px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isSavingEdit || !editAmount || Number(editAmount) <= 0}
+                onClick={handleSaveRoomEdit}
+                className="rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-40 cursor-pointer"
+              >
+                {isSavingEdit ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

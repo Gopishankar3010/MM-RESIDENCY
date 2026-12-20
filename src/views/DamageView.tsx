@@ -1,12 +1,16 @@
 import React, { useState } from 'react';
 import { useStock } from '../context/StockContext';
-import { AlertTriangle, Search, CheckCircle, Printer } from 'lucide-react';
-import { StockLocation } from '../types';
+import { AlertTriangle, Search, CheckCircle, Printer, Pencil, X } from 'lucide-react';
+import { DailyOperation, StockLocation } from '../types';
 import { bottlesPerCase_, matchesSearchQuery, sortProductsCategoryWise, stockQtyLabel } from '../data/initialData';
+import { getLocalTodayISO } from '../utils/dateUtils';
 
 export const DamageView: React.FC = () => {
-  const { currentUser, businessDate, stockItems, operations, saveDailyOperation } = useStock();
+  const { currentUser, businessDate, stockItems, operations, saveDailyOperation, updateDailyOperation } = useStock();
   const isAdmin = currentUser?.role === 'ADMIN';
+  const todayIso = getLocalTodayISO();
+  const canEditDamageOp = (op: DailyOperation) =>
+    isAdmin || (op.date === todayIso && (!op.location || op.location === currentUser?.counter));
 
   const defaultLoc: StockLocation = isAdmin ? 'GODOWN' : (currentUser?.counter || 'NORMAL');
   const [location, setLocation] = useState<StockLocation>(defaultLoc);
@@ -15,6 +19,60 @@ export const DamageView: React.FC = () => {
   const [qty, setQty] = useState('');
   const [reason, setReason] = useState('');
   const [statusMsg, setStatusMsg] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const [editDamageTarget, setEditDamageTarget] = useState<DailyOperation | null>(null);
+  const [editQty, setEditQty] = useState('');
+  const [editReason, setEditReason] = useState('');
+  const [editError, setEditError] = useState<string | null>(null);
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
+
+  const openEditDamageModal = (op: DailyOperation) => {
+    setEditDamageTarget(op);
+    setEditQty(String(op.qty || 1));
+    setEditReason(op.reason || op.name || '');
+    setEditError(null);
+  };
+
+  const editTargetStock = editDamageTarget?.productId
+    ? stockItems.find(p => p.productId === editDamageTarget.productId)
+    : undefined;
+  const editLocKey = ((editDamageTarget?.location || 'GODOWN').toLowerCase()) as 'godown' | 'normal' | 'ac';
+  const editCurrentAvail = editTargetStock ? editTargetStock[editLocKey] : 0;
+  const editMaxAllowed = editCurrentAvail + (Number(editDamageTarget?.qty) || 0);
+
+  const handleSaveDamageEdit = async () => {
+    if (!editDamageTarget) return;
+    try {
+      setEditError(null);
+      const parsedQty = Number(editQty);
+      if (!Number.isInteger(parsedQty) || parsedQty <= 0) {
+        throw new Error('Damaged quantity must be a positive whole number.');
+      }
+      if (parsedQty > editMaxAllowed) {
+        throw new Error(
+          `Damaged quantity (${parsedQty}) exceeds maximum adjustable stock at ${editDamageTarget.location || 'GODOWN'} (${editMaxAllowed} btls).`
+        );
+      }
+      if (!editReason.trim()) {
+        throw new Error('Enter a damage reason.');
+      }
+      setIsSavingEdit(true);
+      await updateDailyOperation(editDamageTarget.operationId, {
+        qty: parsedQty,
+        note: editReason.trim()
+      });
+      const prodLabel = editDamageTarget.productName || editDamageTarget.productId || 'Product';
+      setEditDamageTarget(null);
+      setStatusMsg({
+        type: 'ok',
+        text: `Updated damage record for ${prodLabel} to ${parsedQty} bottle(s).`
+      });
+    } catch (err: any) {
+      setEditError(err?.message || 'Failed to update damage entry.');
+    } finally {
+      setIsSavingEdit(false);
+    }
+  };
 
   const locKey = location.toLowerCase() as 'godown' | 'normal' | 'ac';
   const availableProducts = stockItems.filter(p => p[locKey] > 0);
@@ -279,6 +337,7 @@ export const DamageView: React.FC = () => {
                   <th className="py-3 px-4">Damage Reason</th>
                   <th className="py-3 px-4">Recorded By</th>
                   <th className="py-3 px-4">Status</th>
+                  <th className="no-print py-3 px-4 text-right">Actions</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
@@ -296,11 +355,26 @@ export const DamageView: React.FC = () => {
                           {d.status}
                         </span>
                       </td>
+                      <td className="no-print py-3 px-4 text-right">
+                        {canEditDamageOp(d) ? (
+                          <button
+                            type="button"
+                            title={`Edit damage entry for ${d.productName || d.productId}`}
+                            aria-label={`Edit damage entry for ${d.productName || d.productId}`}
+                            onClick={() => openEditDamageModal(d)}
+                            className="inline-flex items-center justify-center rounded-md p-1.5 text-amber-600 hover:bg-amber-50 hover:text-amber-700 dark:text-amber-400 dark:hover:bg-amber-950/40 transition-colors cursor-pointer"
+                          >
+                            <Pencil className="h-3.5 w-3.5" />
+                          </button>
+                        ) : (
+                          <span className="text-[11px] text-slate-400">—</span>
+                        )}
+                      </td>
                     </tr>
                   ))
                 ) : (
                   <tr>
-                    <td colSpan={7} className="py-8 text-center text-xs text-slate-400">
+                    <td colSpan={8} className="py-8 text-center text-xs text-slate-400">
                       No damage recorded yet.
                     </td>
                   </tr>
@@ -310,6 +384,98 @@ export const DamageView: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* POPUP MODAL: Edit Damage Record */}
+      {editDamageTarget && (
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900 space-y-4">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3 dark:border-slate-800">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  Edit Damage Stock Entry
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Date: {editDamageTarget.date} · Stock balance adjusts automatically
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingEdit}
+                onClick={() => setEditDamageTarget(null)}
+                aria-label="Close modal"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {editError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs font-semibold text-red-700 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-300">
+                {editError}
+              </div>
+            )}
+
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-3 text-xs dark:border-slate-700 dark:bg-slate-800/70 space-y-1">
+              <div className="font-bold text-slate-900 dark:text-white">
+                {editDamageTarget.productName || editDamageTarget.productId}
+              </div>
+              <div className="text-slate-600 dark:text-slate-400 flex items-center justify-between">
+                <span>Location: <strong className="text-slate-800 dark:text-slate-200">{editDamageTarget.location || 'GODOWN'}</strong></span>
+                <span className="font-mono">Max Allowed: <strong>{editMaxAllowed} btls</strong></span>
+              </div>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                  Damaged Quantity (Bottles) *
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max={Math.max(1, editMaxAllowed)}
+                  step="1"
+                  value={editQty}
+                  onChange={e => setEditQty(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 font-mono text-xs font-bold text-slate-800 outline-none focus:border-red-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                  Reason for Damage *
+                </label>
+                <input
+                  type="text"
+                  placeholder="e.g. Neck cracked during shelf handling"
+                  value={editReason}
+                  onChange={e => setEditReason(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs text-slate-800 outline-none focus:border-red-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                disabled={isSavingEdit}
+                onClick={() => setEditDamageTarget(null)}
+                className="rounded-lg border px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isSavingEdit || !editQty || Number(editQty) <= 0 || !editReason.trim()}
+                onClick={handleSaveDamageEdit}
+                className="rounded-lg bg-red-600 px-4 py-1.5 text-xs font-bold text-white hover:bg-red-700 disabled:opacity-40 cursor-pointer"
+              >
+                {isSavingEdit ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

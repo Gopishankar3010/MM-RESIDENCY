@@ -1,9 +1,10 @@
 import React, { useState } from 'react';
 import { useStock } from '../context/StockContext';
 import { DailyOperation } from '../types';
-import { Plus, Trash2, PlusCircle, Check, Printer, AlertTriangle, Settings2, X } from 'lucide-react';
+import { Plus, Trash2, Pencil, PlusCircle, Check, Printer, AlertTriangle, Settings2, X } from 'lucide-react';
 import { DropdownOption } from '../types';
 import { AdminPasswordDeleteModal } from '../components/AdminPasswordDeleteModal';
+import { getLocalTodayISO } from '../utils/dateUtils';
 
 interface EntryRow {
   name: string;
@@ -19,11 +20,14 @@ export const ExpensesWagesView: React.FC = () => {
     dropdownOptions,
     saveDailyOperationsBatch,
     deleteDailyOperation,
+    updateDailyOperation,
     addDropdownOption,
     deleteDropdownOption
   } = useStock();
 
   const isAdmin = currentUser?.role === 'ADMIN';
+  const todayIso = getLocalTodayISO();
+  const canEditOp = (op: DailyOperation) => isAdmin || op.date === todayIso;
 
   // Tabular state for expenses
   const [expenseRows, setExpenseRows] = useState<EntryRow[]>([{ name: '', amount: '', note: '' }]);
@@ -43,7 +47,50 @@ export const ExpensesWagesView: React.FC = () => {
   const [deleteOpTarget, setDeleteOpTarget] = useState<DailyOperation | null>(null);
   const [isDeletingOp, setIsDeletingOp] = useState(false);
 
+  // Edit operation dialog
+  const [editOpTarget, setEditOpTarget] = useState<DailyOperation | null>(null);
+  const [editOpName, setEditOpName] = useState('');
+  const [editOpAmount, setEditOpAmount] = useState('');
+  const [editOpNote, setEditOpNote] = useState('');
+  const [editOpError, setEditOpError] = useState<string | null>(null);
+  const [isSavingEditOp, setIsSavingEditOp] = useState(false);
+
   const [statusMessage, setStatusMessage] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
+
+  const openEditOpModal = (op: DailyOperation) => {
+    setEditOpTarget(op);
+    setEditOpName(op.name);
+    setEditOpAmount(String(op.amount));
+    setEditOpNote(op.reason || '');
+    setEditOpError(null);
+  };
+
+  const handleSaveEditOp = async () => {
+    if (!editOpTarget) return;
+    try {
+      setEditOpError(null);
+      const parsedAmt = Number(editOpAmount);
+      if (!editOpName.trim()) {
+        throw new Error(editOpTarget.type === 'EXPENSE' ? 'Select an expense category.' : 'Select an employee name.');
+      }
+      if (!Number.isFinite(parsedAmt) || parsedAmt <= 0) {
+        throw new Error('Enter a valid positive amount.');
+      }
+      setIsSavingEditOp(true);
+      await updateDailyOperation(editOpTarget.operationId, {
+        name: editOpName.trim(),
+        amount: parsedAmt,
+        note: editOpNote.trim()
+      });
+      const label = `${editOpTarget.type === 'WAGE' ? 'Wage' : 'Expense'} "${editOpName.trim()}" (${formatCurrency(parsedAmt)})`;
+      setEditOpTarget(null);
+      setStatusMessage({ type: 'ok', text: `Updated ${label} and saved.` });
+    } catch (err: any) {
+      setEditOpError(err?.message || 'Failed to update entry.');
+    } finally {
+      setIsSavingEditOp(false);
+    }
+  };
 
   const expenseOptions = dropdownOptions.filter(o => o.type === 'EXPENSE' && o.active);
   const wageOptions = dropdownOptions.filter(o => o.type === 'WAGE' && o.active);
@@ -377,8 +424,19 @@ export const ExpensesWagesView: React.FC = () => {
                     <span className="font-bold text-slate-900 dark:text-white">{e.name}</span>
                     {e.reason && <span className="text-slate-500 ml-2">({e.reason})</span>}
                   </div>
-                  <div className="flex items-center gap-2.5">
-                    <span className="font-mono font-bold text-red-600">{formatCurrency(e.amount)}</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono font-bold text-red-600 mr-1">{formatCurrency(e.amount)}</span>
+                    {canEditOp(e) && (
+                      <button
+                        type="button"
+                        title={`Edit expense "${e.name}"`}
+                        aria-label={`Edit expense ${e.name}`}
+                        onClick={() => openEditOpModal(e)}
+                        className="no-print rounded-md p-1 text-amber-600 hover:bg-amber-50 hover:text-amber-700 dark:text-amber-400 dark:hover:bg-amber-950/40 transition-colors cursor-pointer"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       title={`Delete expense "${e.name}"`}
@@ -557,8 +615,19 @@ export const ExpensesWagesView: React.FC = () => {
                     <span className="font-bold text-slate-900 dark:text-white">{w.name}</span>
                     {w.reason && <span className="text-slate-500 ml-2">({w.reason})</span>}
                   </div>
-                  <div className="flex items-center gap-2.5">
-                    <span className="font-mono font-bold text-red-600">{formatCurrency(w.amount)}</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="font-mono font-bold text-red-600 mr-1">{formatCurrency(w.amount)}</span>
+                    {canEditOp(w) && (
+                      <button
+                        type="button"
+                        title={`Edit wage "${w.name}"`}
+                        aria-label={`Edit wage ${w.name}`}
+                        onClick={() => openEditOpModal(w)}
+                        className="no-print rounded-md p-1 text-amber-600 hover:bg-amber-50 hover:text-amber-700 dark:text-amber-400 dark:hover:bg-amber-950/40 transition-colors cursor-pointer"
+                      >
+                        <Pencil className="h-3.5 w-3.5" />
+                      </button>
+                    )}
                     <button
                       type="button"
                       title={`Delete wage "${w.name}"`}
@@ -785,6 +854,107 @@ export const ExpensesWagesView: React.FC = () => {
             </div>
           </div>
         )
+      )}
+
+      {/* POPUP MODAL: Edit Expense / Wage Entry */}
+      {editOpTarget && (
+        <div className="no-print fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-md rounded-2xl border border-slate-200 bg-white p-6 shadow-2xl dark:border-slate-800 dark:bg-slate-900 space-y-4">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-3 dark:border-slate-800">
+              <div>
+                <h3 className="text-base font-bold text-slate-900 dark:text-white">
+                  Edit {editOpTarget.type === 'WAGE' ? 'Wage Payout' : 'Expense Entry'}
+                </h3>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Date: {editOpTarget.date} · Normal Counter Daily Sales difference updates automatically
+                </p>
+              </div>
+              <button
+                type="button"
+                disabled={isSavingEditOp}
+                onClick={() => setEditOpTarget(null)}
+                aria-label="Close modal"
+                className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {editOpError && (
+              <div className="rounded-lg border border-red-200 bg-red-50 p-2.5 text-xs font-semibold text-red-700 dark:border-red-900/50 dark:bg-red-950/50 dark:text-red-300">
+                {editOpError}
+              </div>
+            )}
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                  {editOpTarget.type === 'EXPENSE' ? 'Expense Category *' : 'Employee Name *'}
+                </label>
+                <select
+                  value={editOpName}
+                  onChange={e => setEditOpName(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs font-semibold text-slate-800 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                >
+                  {!(editOpTarget.type === 'EXPENSE' ? expenseOptions : wageOptions).some(
+                    o => o.value === editOpTarget.name
+                  ) && <option value={editOpTarget.name}>{editOpTarget.name}</option>}
+                  {(editOpTarget.type === 'EXPENSE' ? expenseOptions : wageOptions).map(o => (
+                    <option key={o.optionId} value={o.value}>
+                      {o.value}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                  Amount (₹) *
+                </label>
+                <input
+                  type="number"
+                  min="0.01"
+                  step="0.01"
+                  value={editOpAmount}
+                  onChange={e => setEditOpAmount(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 font-mono text-xs font-bold text-slate-800 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-semibold text-slate-500 mb-1">
+                  {editOpTarget.type === 'EXPENSE' ? 'Note / Memo' : 'Note / Shift'}
+                </label>
+                <input
+                  type="text"
+                  placeholder="Optional note..."
+                  value={editOpNote}
+                  onChange={e => setEditOpNote(e.target.value)}
+                  className="w-full rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs text-slate-800 outline-none focus:border-amber-500 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <button
+                type="button"
+                disabled={isSavingEditOp}
+                onClick={() => setEditOpTarget(null)}
+                className="rounded-lg border px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isSavingEditOp || !editOpName.trim() || !editOpAmount || Number(editOpAmount) <= 0}
+                onClick={handleSaveEditOp}
+                className="rounded-lg bg-amber-500 px-4 py-1.5 text-xs font-bold text-slate-950 hover:bg-amber-400 disabled:opacity-40 cursor-pointer"
+              >
+                {isSavingEditOp ? 'Saving...' : 'Save Changes'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );
