@@ -14,7 +14,7 @@ import {
   CounterLocation, StockLocation, Role
 } from '../types';
 import {
-  INITIAL_USERS, INITIAL_PRODUCTS, INITIAL_STOCK, INITIAL_SUPPLIERS,
+  INITIAL_USERS, INITIAL_PRODUCTS, INITIAL_SUPPLIERS,
   INITIAL_DROPDOWN_OPTIONS, bottlesPerCase_, sortProductsCategoryWise
 } from '../data/initialData';
 import { auth, db, googleAuthProvider, testFirestoreConnection } from '../firebase';
@@ -118,6 +118,17 @@ interface StockContextType {
     effectiveDate?: string;
     reason?: string;
   }) => Promise<void>;
+  bulkAdjustStock: (
+    updates: { productId: string; godown: number; normal: number; ac: number }[],
+    meta?: { effectiveDate?: string; reason?: string }
+  ) => Promise<{ updatedCount: number; netDelta: number; godownDelta: number; normalDelta: number; acDelta: number }>;
+  clearAllStockAndSales: (reason?: string) => Promise<{
+    zeroedProducts: number;
+    clearedGodown: number;
+    clearedNormal: number;
+    clearedAc: number;
+    removedReports: number;
+  }>;
   syncCounterStockToDailySales: () => Promise<{ updated: number; counters: string[] }>;
   getCounterDatePreview: (
     counter: CounterLocation,
@@ -233,8 +244,7 @@ function buildInitialStockMap(deletedIds: string[] = []): Record<string, { godow
   const base: Record<string, { godown: number; normal: number; ac: number }> = {};
   INITIAL_PRODUCTS.forEach(p => {
     if (deletedSet.has(p.productId)) return;
-    const s = INITIAL_STOCK[p.productId];
-    base[p.productId] = s ? { ...s } : { godown: 0, normal: 0, ac: 0 };
+    base[p.productId] = { godown: 0, normal: 0, ac: 0 };
   });
   return base;
 }
@@ -2099,6 +2109,388 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     const auditEntry = buildAuditEntry('ADMIN_STOCK_EDITED', refId, auditDetails);
     commitLocalState({}, [auditEntry]);
     await syncToServer(dirtySlices);
+  };
+
+  // Admin bulk manual stock update (single batched local commit + Firestore sync)
+  const bulkAdjustStock = async (
+    updates: { productId: string; godown: number; normal: number; ac: number }[],
+    meta?: { effectiveDate?: string; reason?: string }
+  ) => {
+    if (currentUser?.role !== 'ADMIN') {
+      throw new Error('Admin permission required to bulk update stock.');
+    }
+    if (!Array.isArray(updates) || updates.length === 0) {
+      return { updatedCount: 0, netDelta: 0, godownDelta: 0, normalDelta: 0, acDelta: 0 };
+    }
+
+    const curState = latestRef.current;
+    const productMap = new Map(curState.products.map(p => [p.productId, p]));
+    const effDate = (meta?.effectiveDate || '').trim() || businessDate || getTodayISO();
+    const cleanReason = meta?.reason?.trim() || '';
+
+    type PlanItem = {
+      prod: Product;
+      cur: { godown: number; normal: number; ac: number };
+      nextGodown: number;
+      nextNormal: number;
+      nextAc: number;
+      godownDelta: number;
+      normalDelta: number;
+      acDelta: number;
+      normalPreview?: ReturnType<typeof computeCounterLineSnapshot>;
+      acPreview?: ReturnType<typeof computeCounterLineSnapshot>;
+    };
+
+    const plans: PlanItem[] = [];
+    const seenIds = new Set<string>();
+
+    for (const row of updates) {
+      if (seenIds.has(row.productId)) continue;
+      seenIds.add(row.productId);
+      const prod = productMap.get(row.productId);
+      if (!prod) continue;
+
+      const rawG = Number(row.godown);
+      const rawN = Number(row.normal);
+      const rawA = Number(row.ac);
+      if (
+        !Number.isFinite(rawG) || !Number.isFinite(rawN) || !Number.isFinite(rawA) ||
+        rawG < 0 || rawN < 0 || rawA < 0 ||
+        !Number.isInteger(rawG) || !Number.isInteger(rawN) || !Number.isInteger(rawA)
+      ) {
+        throw new Error(`Invalid stock count for ${prod.name} ${prod.sizeML}ml. Use whole numbers 0 or higher.`);
+      }
+
+      const cur = curState.stock[row.productId] || { godown: 0, normal: 0, ac: 0 };
+      const godownDelta = rawG - (cur.godown || 0);
+      const normalDelta = rawN - (cur.normal || 0);
+      const acDelta = rawA - (cur.ac || 0);
+
+      if (godownDelta === 0 && normalDelta === 0 && acDelta === 0) continue;
+
+      const normalPreview = normalDelta !== 0 ? computeCounterLineSnapshot('NORMAL', effDate, row.productId, curState) : undefined;
+      const acPreview = acDelta !== 0 ? computeCounterLineSnapshot('AC', effDate, row.productId, curState) : undefined;
+
+      if (normalPreview) {
+        const newOpening = normalPreview.currentOpening + normalDelta;
+        if (newOpening < 0) {
+          throw new Error(
+            `${prod.name} ${prod.sizeML}ml: cannot reduce Normal stock on ${effDate} by ${-normalDelta} (opening is ${normalPreview.currentOpening} btls).`
+          );
+        }
+        if (normalPreview.hasReport && normalPreview.report) {
+          const newAvail = Math.max(0, newOpening + normalPreview.dayNetMovement);
+          if (newAvail < normalPreview.soldQty) {
+            throw new Error(
+              `${prod.name} ${prod.sizeML}ml: Normal stock ${rawN} is below ${normalPreview.soldQty} btls already sold on ${normalPreview.report.reportId}.`
+            );
+          }
+        }
+      }
+
+      if (acPreview) {
+        const newOpening = acPreview.currentOpening + acDelta;
+        if (newOpening < 0) {
+          throw new Error(
+            `${prod.name} ${prod.sizeML}ml: cannot reduce AC stock on ${effDate} by ${-acDelta} (opening is ${acPreview.currentOpening} btls).`
+          );
+        }
+        if (acPreview.hasReport && acPreview.report) {
+          const newAvail = Math.max(0, newOpening + acPreview.dayNetMovement);
+          if (newAvail < acPreview.soldQty) {
+            throw new Error(
+              `${prod.name} ${prod.sizeML}ml: AC stock ${rawA} is below ${acPreview.soldQty} btls already sold on ${acPreview.report.reportId}.`
+            );
+          }
+        }
+      }
+
+      plans.push({
+        prod,
+        cur,
+        nextGodown: rawG,
+        nextNormal: rawN,
+        nextAc: rawA,
+        godownDelta,
+        normalDelta,
+        acDelta,
+        normalPreview,
+        acPreview
+      });
+    }
+
+    if (plans.length === 0) {
+      return { updatedCount: 0, netDelta: 0, godownDelta: 0, normalDelta: 0, acDelta: 0 };
+    }
+
+    const baseStamp = Date.now().toString().slice(-6);
+    const refId = `BLK-${baseStamp}`;
+    const now = getNowTimestamp();
+    const updatedStock: Record<string, { godown: number; normal: number; ac: number }> = { ...curState.stock };
+    let updatedSalesList = [...curState.dailySales];
+    let salesTouched = false;
+
+    const existingLedgerIds = curState.ledger.map(l => l.ledgerId);
+    let nextSeq = curState.ledger.reduce((m, l) => Math.max(m, l.seq || 0), 0) + 1;
+    const newLedgerEntries: StockLedgerEntry[] = [];
+
+    const pushLedger = (
+      loc: StockLocation,
+      prod: Product,
+      delta: number,
+      balanceAfter: number,
+      refType: StockLedgerEntry['refType'],
+      entryRefId: string
+    ) => {
+      const offsetIdx = newLedgerEntries.length;
+      const baseLedId = nextPrefixedId('LED', existingLedgerIds, 6, offsetIdx);
+      newLedgerEntries.push({
+        seq: nextSeq++,
+        ledgerId: `${baseLedId}-${uniqueSuffix()}`,
+        timestamp: now,
+        location: loc,
+        productId: prod.productId,
+        productName: `${prod.name} ${prod.sizeML}ml`,
+        delta,
+        balanceAfter,
+        refType,
+        refId: entryRefId.slice(0, 80),
+        approvedBy: currentUser.username,
+        businessDate: effDate
+      });
+    };
+
+    const applyCounterReportEdit = (
+      counter: CounterLocation,
+      prod: Product,
+      delta: number,
+      preview: ReturnType<typeof computeCounterLineSnapshot>
+    ) => {
+      if (!preview.hasReport || !preview.report) return;
+      const targetRep = preview.report;
+      const reasonSuffix = cleanReason ? ` (${cleanReason})` : '';
+      const editNote = `Bulk opening edit (${currentUser.username}): ${prod.name} ${preview.currentOpening}→${preview.currentOpening + delta}${reasonSuffix}`;
+      const nextRemark = `${targetRep.remark ? targetRep.remark + ' | ' : ''}${editNote}`.slice(0, 300);
+
+      updatedSalesList = updatedSalesList.map(r => {
+        if (r.reportId !== targetRep.reportId) return r;
+        const hasLine = r.lines.some(l => l.productId === prod.productId);
+        let nextLines = r.lines.map(l => {
+          if (l.productId !== prod.productId) return l;
+          const newOpen = Math.max(0, l.opening + delta);
+          const inQty = l.inQty ?? ((l.godownIn || 0) + (l.transferIn || 0));
+          const outQty = l.outQty ?? ((l.transferOut || 0) + (l.damageOut || 0));
+          const newAvail = Math.max(0, newOpen + inQty - outQty);
+          const newClosing = Math.max(0, newAvail - (l.sold || 0));
+          return { ...l, opening: newOpen, available: newAvail, closing: newClosing };
+        });
+        if (!hasLine && delta > 0 && nextLines.length < 300) {
+          nextLines = [
+            ...nextLines,
+            {
+              lineId: `SLN-${r.reportId.slice(4, 10)}-A${String(nextLines.length + 1).padStart(2, '0')}`,
+              reportId: r.reportId,
+              productId: prod.productId,
+              name: `${prod.name} ${prod.sizeML}ml`,
+              category: prod.category,
+              sizeML: prod.sizeML,
+              casePack: bottlesPerCase_(prod),
+              opening: delta,
+              godownIn: 0,
+              transferIn: 0,
+              transferOut: 0,
+              damageOut: 0,
+              inQty: 0,
+              outQty: 0,
+              available: delta,
+              closing: delta,
+              sold: 0,
+              price: prod.sellingPrice,
+              value: 0
+            }
+          ];
+        }
+        return { ...r, lines: nextLines, editedBy: currentUser.username, editedAt: now, remark: nextRemark };
+      });
+      salesTouched = true;
+    };
+
+    let totalGodownDelta = 0;
+    let totalNormalDelta = 0;
+    let totalAcDelta = 0;
+
+    for (const plan of plans) {
+      updatedStock[plan.prod.productId] = {
+        godown: plan.nextGodown,
+        normal: plan.nextNormal,
+        ac: plan.nextAc
+      };
+      if (plan.godownDelta !== 0) {
+        totalGodownDelta += plan.godownDelta;
+        pushLedger('GODOWN', plan.prod, plan.godownDelta, plan.nextGodown, 'ADJUSTMENT', refId);
+      }
+      if (plan.normalDelta !== 0 && plan.normalPreview) {
+        totalNormalDelta += plan.normalDelta;
+        if (plan.normalPreview.hasReport && plan.normalPreview.report) {
+          pushLedger('NORMAL', plan.prod, plan.normalDelta, plan.nextNormal, 'OPENING', `OPEN-RPT-${plan.normalPreview.report.reportId}`);
+          applyCounterReportEdit('NORMAL', plan.prod, plan.normalDelta, plan.normalPreview);
+        } else {
+          pushLedger('NORMAL', plan.prod, plan.normalDelta, plan.nextNormal, 'OPENING', `OPEN-ADJ-${refId}-NORMAL`);
+        }
+      }
+      if (plan.acDelta !== 0 && plan.acPreview) {
+        totalAcDelta += plan.acDelta;
+        if (plan.acPreview.hasReport && plan.acPreview.report) {
+          pushLedger('AC', plan.prod, plan.acDelta, plan.nextAc, 'OPENING', `OPEN-RPT-${plan.acPreview.report.reportId}`);
+          applyCounterReportEdit('AC', plan.prod, plan.acDelta, plan.acPreview);
+        } else {
+          pushLedger('AC', plan.prod, plan.acDelta, plan.nextAc, 'OPENING', `OPEN-ADJ-${refId}-AC`);
+        }
+      }
+    }
+
+    const nextLedger = [...newLedgerEntries.reverse(), ...curState.ledger];
+    const nextSales = salesTouched ? reconcileReportOpeningsChain(updatedSalesList, nextLedger).nextSales : curState.dailySales;
+    const netDelta = totalGodownDelta + totalNormalDelta + totalAcDelta;
+    const fmtDelta = (d: number) => `${d >= 0 ? '+' : ''}${d}`;
+    const auditDetails = `Updated ${plans.length} product${plans.length === 1 ? '' : 's'} (${effDate}) | Δ Godown: ${fmtDelta(totalGodownDelta)}, Normal: ${fmtDelta(totalNormalDelta)}, AC: ${fmtDelta(totalAcDelta)} (Net: ${fmtDelta(netDelta)})${cleanReason ? ` | Reason: ${cleanReason}` : ''}`.slice(0, 500);
+    const auditEntry = buildAuditEntry('BULK_STOCK_ADJUSTED', refId, auditDetails);
+
+    const partialUpdate: Partial<WorkspaceSnapshot> = {
+      stock: updatedStock,
+      ledger: nextLedger
+    };
+    const dirtySlices = ['stock', 'ledger', 'auditLog'];
+    if (salesTouched) {
+      partialUpdate.dailySales = nextSales;
+      dirtySlices.push('dailySales');
+    }
+
+    commitLocalState(partialUpdate, [auditEntry]);
+    await syncToServer(dirtySlices);
+
+    return {
+      updatedCount: plans.length,
+      netDelta,
+      godownDelta: totalGodownDelta,
+      normalDelta: totalNormalDelta,
+      acDelta: totalAcDelta
+    };
+  };
+
+  // Admin clear: zero Godown/Normal/AC stock everywhere and delete submitted Daily Sales reports.
+  // Keeps products, prices, suppliers, dropdowns, users, purchases, requests, transfers, operations, and formulas untouched.
+  const clearAllStockAndSales = async (reason?: string) => {
+    if (currentUser?.role !== 'ADMIN') {
+      throw new Error('Admin permission required to clear stock and Daily Sales reports.');
+    }
+
+    const curState = latestRef.current;
+    const today = businessDate || getTodayISO();
+    const now = getNowTimestamp();
+    const refId = `CLEAR-${Date.now().toString().slice(-6)}`;
+
+    const nextStock: Record<string, { godown: number; normal: number; ac: number }> = {};
+    const allProductIds = new Set<string>([
+      ...curState.products.map(p => p.productId),
+      ...Object.keys(curState.stock)
+    ]);
+
+    let zeroedProducts = 0;
+    let clearedGodown = 0;
+    let clearedNormal = 0;
+    let clearedAc = 0;
+
+    allProductIds.forEach(pid => {
+      const cur = curState.stock[pid] || { godown: 0, normal: 0, ac: 0 };
+      const g = Math.max(0, Number(cur.godown) || 0);
+      const n = Math.max(0, Number(cur.normal) || 0);
+      const a = Math.max(0, Number(cur.ac) || 0);
+      if (g > 0 || n > 0 || a > 0) {
+        zeroedProducts += 1;
+        clearedGodown += g;
+        clearedNormal += n;
+        clearedAc += a;
+      }
+      nextStock[pid] = { godown: 0, normal: 0, ac: 0 };
+    });
+
+    const removedReportIds = curState.dailySales.map(r => r.reportId);
+
+    // Drop orphaned SALE / SALES_CORRECTION ledger entries belonging to removed Daily Sales reports
+    const removedLedgerIds: string[] = [];
+    const remainingLedger = curState.ledger.filter(l => {
+      if (l.refType === 'SALE' || l.refType === 'SALES_CORRECTION') {
+        removedLedgerIds.push(l.ledgerId);
+        return false;
+      }
+      return true;
+    });
+
+    // Balance cumulative ledger deltas to 0 using OPENING-SYNC entries (skipped by Daily Sales form opening logic)
+    const ledgerSums = new Map<string, number>();
+    remainingLedger.forEach(l => {
+      const key = `${l.productId}::${l.location}`;
+      ledgerSums.set(key, (ledgerSums.get(key) || 0) + (l.delta || 0));
+    });
+
+    const productMap = new Map(curState.products.map(p => [p.productId, p]));
+    const existingLedgerIds = curState.ledger.map(l => l.ledgerId);
+    let nextSeq = curState.ledger.reduce((m, l) => Math.max(m, l.seq || 0), 0) + 1;
+    const balanceEntries: StockLedgerEntry[] = [];
+
+    ledgerSums.forEach((sum, key) => {
+      if (sum === 0) return;
+      const [productId, loc] = key.split('::') as [string, StockLocation];
+      const prod = productMap.get(productId);
+      const offsetIdx = balanceEntries.length;
+      const baseLedId = nextPrefixedId('LED', existingLedgerIds, 6, offsetIdx);
+      balanceEntries.push({
+        seq: nextSeq++,
+        ledgerId: `${baseLedId}-${uniqueSuffix()}`,
+        timestamp: now,
+        location: loc,
+        productId,
+        productName: prod ? `${prod.name} ${prod.sizeML}ml` : productId,
+        delta: -sum,
+        balanceAfter: 0,
+        refType: 'OPENING',
+        refId: 'OPENING-SYNC',
+        approvedBy: currentUser.username,
+        businessDate: today
+      });
+    });
+
+    const nextLedger = [...balanceEntries.reverse(), ...remainingLedger];
+    const cleanReason = reason?.trim() || '';
+    const auditDetails = `Zeroed ${zeroedProducts} stocked products (Godown -${clearedGodown}, Normal -${clearedNormal}, AC -${clearedAc} btls) & deleted ${removedReportIds.length} Daily Sales report${removedReportIds.length === 1 ? '' : 's'}${cleanReason ? ` | Reason: ${cleanReason}` : ''}`.slice(0, 500);
+    const auditEntry = buildAuditEntry('ALL_STOCK_AND_SALES_CLEARED', refId, auditDetails);
+
+    commitLocalState(
+      {
+        stock: nextStock,
+        dailySales: [],
+        ledger: nextLedger
+      },
+      [auditEntry]
+    );
+
+    const deletedIdsMap: Record<string, string[]> = {};
+    if (removedReportIds.length > 0) deletedIdsMap.dailySales = removedReportIds;
+    if (removedLedgerIds.length > 0) deletedIdsMap.ledger = removedLedgerIds;
+
+    await syncToServer(
+      ['stock', 'dailySales', 'ledger', 'auditLog'],
+      Object.keys(deletedIdsMap).length > 0 ? deletedIdsMap : undefined
+    );
+
+    return {
+      zeroedProducts,
+      clearedGodown,
+      clearedNormal,
+      clearedAc,
+      removedReports: removedReportIds.length
+    };
   };
 
   // Purchases
@@ -4474,6 +4866,8 @@ export const StockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
         saveProduct,
         deleteProduct,
         adminAdjustStock,
+        bulkAdjustStock,
+        clearAllStockAndSales,
         syncCounterStockToDailySales,
         getCounterDatePreview,
         submitPurchaseBatch,
